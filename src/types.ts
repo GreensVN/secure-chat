@@ -1,0 +1,223 @@
+export type AppPhase = 'setup' | 'waiting' | 'ready'
+export type TabId = 'chat' | 'encrypt' | 'mitm' | 'log' | 'keys' | 'ai'
+export type LogType = 'error' | 'warning' | 'success' | 'info'
+export type ToastType = 'success' | 'error' | 'warning' | 'info'
+
+export interface KeyBundle {
+  ecdh: CryptoKeyPair
+  ecdsa: CryptoKeyPair
+  ecdhPubHex: string
+  ecdsaPubHex: string
+  fp: string
+  sid: string
+  agentId: string
+}
+
+export interface PeerInfo {
+  agentId: string
+  ecdhPubHex: string
+  ecdsaPubHex: string
+  fp: string
+  sid: string
+}
+
+export interface KeyEpochRecord {
+  sharedKey: CryptoKey
+  myECDSAPub: CryptoKey
+  peerECDSAPub: CryptoKey
+}
+
+export interface SafetyNumberInfo {
+  numericCode: string
+  emojis: string[]
+  hexHash: string
+}
+
+export interface ReplyPreview {
+  id: string
+  sender: string
+  text: string
+}
+
+export interface ImagePayload {
+  type: 'image'
+  data: string
+  name?: string
+}
+
+export interface VoicePayload {
+  type: 'voice'
+  data: string
+  duration: number
+  mime: string
+}
+
+export interface FilePayload {
+  type: 'file'
+  data: string
+  name: string
+  mime: string
+  size: number
+}
+
+export type MediaPayload = ImagePayload | VoicePayload | FilePayload
+
+export interface ChatMessage {
+  id: string
+  sender: string
+  plainText: string
+  iv?: string
+  ct?: string
+  sig?: string
+  aad?: string
+  sigOk?: boolean
+  time: Date
+  reactions: Record<string, string[]>
+  read: boolean
+  delivered: boolean
+  destroyed: boolean
+  edited: boolean
+  pinned?: boolean
+  seq?: number
+  keyEpoch?: number
+  system?: boolean
+  replyTo?: ReplyPreview | null
+  destructAt?: number | null
+  destructSecs?: number
+}
+
+export interface LiveEncInfo {
+  plainText: string
+  iv: string
+  ct: string
+  sig: string
+  aad: string
+  bytes: number
+  sigOk: boolean
+  seq: number
+  keyEpoch: number
+}
+
+export interface LogEntry {
+  id: string
+  t: string
+  event: string
+  detail: string
+  type: LogType
+}
+
+export interface ToastItem {
+  id: string
+  msg: string
+  type: ToastType
+}
+
+export interface PendingFile {
+  data: string
+  name: string
+  type: string
+  size: number
+  isFile: boolean
+}
+
+export interface EmojiItem {
+  e: string
+  k: string
+}
+
+export type BroadcastPacket =
+  | {
+      type: 'PRESENCE'
+      agentId: string
+      ecdhPubHex: string
+      ecdsaPubHex: string
+      fp: string
+      sid: string
+      room: string
+    }
+  | {
+      type: 'MSG'
+      id: string
+      sender: string
+      iv: string
+      ct: string
+      sig: string
+      aad: string
+      seq: number
+      keyEpoch: number
+      replyTo: ReplyPreview | null
+      destructSecs: number
+      time: string
+      room: string
+    }
+  | {
+      type: 'EDIT'
+      msgId: string
+      sender: string
+      iv: string
+      ct: string
+      sig: string
+      aad: string
+      keyEpoch: number
+      room: string
+    }
+  | {
+      type: 'READ'
+      msgId: string
+      sender: string
+      room: string
+    }
+  | {
+      type: 'TYPING'
+      sender: string
+      isTyping: boolean
+      room: string
+    }
+  | {
+      type: 'REACT'
+      msgId: string
+      emoji: string
+      sender: string
+      room: string
+    }
+  | {
+      type: 'PIN'
+      msgId: string
+      pinned: boolean
+      sender: string
+      room: string
+    }
+  | {
+      type: 'DELETE'
+      msgId: string
+      sender: string
+      room: string
+    }
+  | {
+      type: 'DISCONNECT'
+      agentId: string
+      room: string
+    }
+  | {
+      type: 'KEY_ROTATE'
+      sender: string
+      agentId: string
+      ecdhPubHex: string
+      ecdsaPubHex: string
+      fp: string
+      sid: string
+      keyEpoch: number
+      room: string
+    }
+  | {
+      type: 'PING'
+      sender: string
+      ts: number
+      room: string
+    }
+  | {
+      type: 'PONG'
+      sender: string
+      ts: number
+      room: string
+    }
