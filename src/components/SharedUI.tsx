@@ -67,10 +67,12 @@ export function DestructBar({
   destructAt,
   destructSecs,
   onDestroy,
+  sent = false,
 }: {
   destructAt?: number | null
   destructSecs?: number
   onDestroy: () => void
+  sent?: boolean
 }) {
   const [rem, setRem] = useState(() => (destructAt ? Math.max(0, (destructAt - Date.now()) / 1000) : 0))
   const cbRef = useRef(onDestroy)
@@ -117,7 +119,13 @@ export function DestructBar({
           fontSize: 9,
           marginTop: 2,
           fontFamily: 'ui-monospace, Consolas, monospace',
-          color: pct > 25 ? 'var(--sc-text3)' : '#A32D2D',
+          color: sent
+            ? pct > 25
+              ? 'rgba(255,255,255,0.82)'
+              : '#FFE0B2'
+            : pct > 25
+              ? 'var(--sc-text3)'
+              : '#A32D2D',
         }}
       >
         ⏳ Tự hủy sau {rem.toFixed(1)}s

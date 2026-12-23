@@ -18,7 +18,7 @@ export const DEFAULT_BROKERS: BrokerEndpoint[] = [
 ]
 
 const CHUNK_SIZE = 32 * 1024 // 32 KB per chunk to stay well within public MQTT limits
-const CHUNK_TTL_MS = 60_000
+const CHUNK_TTL_MS = 120_000
 const MAX_DEDUP_IDS = 1500
 const MAX_PENDING_QUEUE = 100
 const CONNECT_TIMEOUT_MS = 6500
@@ -466,7 +466,7 @@ export class SecureTransport {
 
     // Handle chunked large payloads
     if ('_chunk' in msg && msg._chunk) {
-      if (msg._n <= 0 || msg._n > 400 || msg._i < 0 || msg._i >= msg._n) return
+      if (msg._n <= 0 || msg._n > 1000 || msg._i < 0 || msg._i >= msg._n) return
       let buf = this.chunkBuffers.get(msg._cid)
       if (!buf) {
         buf = { chunks: new Array<string | null>(msg._n).fill(null), received: 0, createdAt: Date.now() }
@@ -559,7 +559,7 @@ export class SecureTransport {
       } else {
         setTimeout(() => {
           if (!this.closed) this.publishRawString(chunkStr)
-        }, i * 18)
+        }, i * 10)
       }
     }
   }

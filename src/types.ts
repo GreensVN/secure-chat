@@ -169,6 +169,12 @@ export type BroadcastPacket =
       room: string
     }
   | {
+      type: 'ACK'
+      msgId: string
+      sender: string
+      room: string
+    }
+  | {
       type: 'READ'
       msgId: string
       sender: string
