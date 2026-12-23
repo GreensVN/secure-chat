@@ -20,6 +20,7 @@ import {
   signECDSA,
   verifyECDSA,
 } from './crypto'
+import { SecureTransport } from './transport'
 import type {
   AppPhase,
   BroadcastPacket,
@@ -34,6 +35,8 @@ import type {
   TabId,
   ToastItem,
   ToastType,
+  TransportMode,
+  TransportStatus,
 } from './types'
 import {
   createDecoyMessages,
@@ -98,6 +101,12 @@ export default function App() {
   const [peerOnline, setPeerOnline] = useState(false)
   const [peerVerified, setPeerVerified] = useState(false)
 
+  const [transportMode, setTransportMode] = useState<TransportMode>(
+    () => (safeStorageGet('sc-transport-mode') === 'local' ? 'local' : 'hybrid'),
+  )
+  const [customBroker, setCustomBroker] = useState<string>(() => safeStorageGet('sc-custom-broker') || '')
+  const [transportStatus, setTransportStatus] = useState<TransportStatus | null>(null)
+
   const [myKeys, setMyKeys] = useState<KeyBundle | null>(null)
   const [peerInfo, setPeerInfo] = useState<PeerInfo | null>(null)
   const [sharedKey, setSharedKey] = useState<CryptoKey | null>(null)
@@ -143,16 +152,18 @@ export default function App() {
   const chatRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const channelRef = useRef<BroadcastChannel | null>(null)
+  const transportRef = useRef<SecureTransport | null>(null)
   const myKeysRef = useRef<KeyBundle | null>(null)
   const sharedKeyRef = useRef<CryptoKey | null>(null)
   const peerECDSAPubRef = useRef<CryptoKey | null>(null)
   const keyHistoryRef = useRef<Map<number, KeyEpochRecord>>(new Map())
   const keyEpochRef = useRef(0)
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const presenceBeaconRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const meRef = useRef<string | null>(null)
   const roomRef = useRef<string | null>(null)
   const peerSidRef = useRef<string | null>(null)
+  const peerOnlineRef = useRef(false)
   const unloadRef = useRef<(() => void) | null>(null)
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const peerInfoRef = useRef<PeerInfo | null>(null)
@@ -170,7 +181,18 @@ export default function App() {
   useEffect(() => { meRef.current = me }, [me])
   useEffect(() => { roomRef.current = room }, [room])
   useEffect(() => { peerInfoRef.current = peerInfo }, [peerInfo])
+  useEffect(() => { peerOnlineRef.current = peerOnline }, [peerOnline])
   useEffect(() => { soundOnRef.current = soundOn }, [soundOn])
+
+  const handleChangeTransportMode = useCallback((mode: TransportMode) => {
+    setTransportMode(mode)
+    safeStorageSet('sc-transport-mode', mode)
+  }, [])
+
+  const handleChangeCustomBroker = useCallback((url: string) => {
+    setCustomBroker(url)
+    safeStorageSet('sc-custom-broker', url)
+  }, [])
 
   const stopPing = useCallback(() => {
     if (pingTimerRef.current) {
@@ -179,18 +201,25 @@ export default function App() {
     }
   }, [])
 
+  const stopPresenceBeacon = useCallback(() => {
+    if (presenceBeaconRef.current) {
+      clearInterval(presenceBeaconRef.current)
+      presenceBeaconRef.current = null
+    }
+  }, [])
+
   const closeChannel = useCallback(() => {
-    if (channelRef.current) {
+    stopPresenceBeacon()
+    if (transportRef.current) {
       try {
         if (meRef.current && roomRef.current) {
-          const pkt: BroadcastPacket = { type: 'DISCONNECT', agentId: meRef.current, room: roomRef.current }
-          channelRef.current.postMessage(pkt)
+          transportRef.current.send({ type: 'DISCONNECT', agentId: meRef.current, room: roomRef.current })
         }
       } catch {
-        // Ignore if channel already closed
+        // Ignore
       }
-      channelRef.current.close()
-      channelRef.current = null
+      transportRef.current.close()
+      transportRef.current = null
     }
     if (unloadRef.current) {
       window.removeEventListener('beforeunload', unloadRef.current)
@@ -201,7 +230,7 @@ export default function App() {
       clearTimeout(typingTimerRef.current)
       typingTimerRef.current = null
     }
-  }, [stopPing])
+  }, [stopPing, stopPresenceBeacon])
 
   useEffect(() => {
     return () => {
@@ -334,18 +363,17 @@ export default function App() {
   }, [])
 
   const startPing = useCallback(
-    (ch: BroadcastChannel, roomCode: string) => {
+    (tr: SecureTransport, roomCode: string) => {
       stopPing()
       pingTimerRef.current = setInterval(() => {
-        if (!meRef.current) return
-        const pkt: BroadcastPacket = {
+        if (!meRef.current || !peerOnlineRef.current) return
+        tr.send({
           type: 'PING',
           sender: meRef.current,
           ts: Date.now(),
           room: roomCode,
-        }
-        ch.postMessage(pkt)
-      }, 5000)
+        })
+      }, 6000)
     },
     [stopPing],
   )
@@ -360,8 +388,8 @@ export default function App() {
     [],
   )
 
-  const sendPresence = useCallback((ch: BroadcastChannel, keys: KeyBundle, roomCode: string) => {
-    const pkt: BroadcastPacket = {
+  const sendPresence = useCallback((tr: SecureTransport, keys: KeyBundle, roomCode: string) => {
+    tr.send({
       type: 'PRESENCE',
       agentId: keys.agentId,
       ecdhPubHex: keys.ecdhPubHex,
@@ -369,8 +397,7 @@ export default function App() {
       fp: keys.fp,
       sid: keys.sid,
       room: roomCode,
-    }
-    ch.postMessage(pkt)
+    })
   }, [])
 
   const processPeerPresence = useCallback(
@@ -381,6 +408,8 @@ export default function App() {
     ) => {
       if (peerSidRef.current === data.sid) return
       peerSidRef.current = data.sid
+      stopPresenceBeacon()
+
       const pInfo: PeerInfo = {
         agentId: data.agentId,
         ecdhPubHex: data.ecdhPubHex,
@@ -400,6 +429,7 @@ export default function App() {
       peerECDSAPubRef.current = ecdsaPub
       setMyECDSAPub(keys.ecdsa.publicKey)
       setPeerOnline(true)
+      peerOnlineRef.current = true
       setPeerVerified(false)
       setPhase('ready')
       peerSeqRef.current = -1
@@ -425,7 +455,7 @@ export default function App() {
         },
       ])
     },
-    [addLog, addToast, recordKeyEpoch],
+    [addLog, addToast, recordKeyEpoch, stopPresenceBeacon],
   )
 
   const handleJoin = useCallback(
@@ -454,7 +484,10 @@ export default function App() {
       setRoom(roomCode)
       roomRef.current = roomCode
       setPhase('waiting')
-      addLog('SESSION_INIT', `Đang tham gia phòng ${roomCode}…`)
+      setPeerOnline(false)
+      peerOnlineRef.current = false
+      peerSidRef.current = null
+      addLog('SESSION_INIT', `Đang tham gia phòng ${roomCode} (${transportMode === 'hybrid' ? 'Đa thiết bị WSS + Local' : 'Local'})…`)
 
       const keys = await generateMyKeys()
       setMe(keys.agentId)
@@ -471,258 +504,292 @@ export default function App() {
       addLog('KEY_GEN_ECDH', `P-256 FP: ${keys.fp}`, 'success')
       addLog('KEY_GEN_ECDSA', 'Cặp khóa ký số ECDSA P-256 sẵn sàng ✓', 'success')
 
-      const ch = new BroadcastChannel(`securechat-v2-${roomCode}`)
-      channelRef.current = ch
-
-      ch.onmessage = async (e: MessageEvent<BroadcastPacket>) => {
-        const data = e.data
-        if (!data || data.room !== roomCode) return
-        const curMe = meRef.current
-        const curKeys = myKeysRef.current
-        if (!curMe || !curKeys) return
-
-        if (data.type === 'PRESENCE') {
-          if (data.agentId === curMe) return
-          sendPresence(ch, curKeys, roomCode)
-          await processPeerPresence(data, curKeys, roomCode)
-          return
-        }
-
-        if (data.type === 'MSG') {
-          const epochRec = keyHistoryRef.current.get(data.keyEpoch)
-          const sk = epochRec?.sharedKey || sharedKeyRef.current
-          const peerPub = epochRec?.peerECDSAPub || peerECDSAPubRef.current
-          if (!sk || data.sender === curMe) return
-
-          if (seenMsgIdsRef.current.has(data.id)) {
-            addLog('ANTI_REPLAY', `Chặn tin nhắn trùng lặp ID ${data.id.slice(-8)}!`, 'error')
-            addToast('🚫 Phát hiện Replay Attack! Tin nhắn trùng lặp bị chặn.', 'error')
-            return
-          }
-          if (data.seq <= peerSeqRef.current) {
-            addLog('ANTI_REPLAY', `Seq#${data.seq} ≤ Seq#${peerSeqRef.current} — bị chặn!`, 'error')
-            addToast('🚫 Phát hiện Replay Attack (Seq không hợp lệ)!', 'error')
-            return
-          }
-          const msgAge = Date.now() - new Date(data.time).getTime()
-          if (msgAge > 60_000 || msgAge < -30_000) {
-            addLog('ANTI_REPLAY', `Timestamp ngoài cửa sổ cho phép (${Math.floor(msgAge / 1000)}s)!`, 'error')
-            addToast('🚫 Tin nhắn ngoài cửa sổ thời gian — nghi ngờ Replay Attack!', 'error')
-            return
-          }
-
-          const expectedAad = buildAAD(roomCode, data.sender, data.id, data.seq)
-          if (data.aad !== expectedAad) {
-            addLog('AAD_MISMATCH', 'Metadata AAD không khớp gói tin!', 'error')
-            addToast('🚨 Phát hiện giả mạo metadata (AAD)!', 'error')
-            return
-          }
-
-          if (seenMsgIdsRef.current.size >= MAX_SEEN_IDS) {
-            const first = seenMsgIdsRef.current.values().next().value
-            if (first) seenMsgIdsRef.current.delete(first)
-          }
-          seenMsgIdsRef.current.add(data.id)
-          peerSeqRef.current = data.seq
-
-          try {
-            const sigOk = peerPub
-              ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
-              : false
-            const plainText = await decryptAES(data.iv, data.ct, sk, data.aad)
-            const destructAt = data.destructSecs > 0 ? Date.now() + data.destructSecs * 1000 : null
-            const msg: ChatMessage = {
-              id: data.id,
-              sender: data.sender,
-              plainText,
-              iv: data.iv,
-              ct: data.ct,
-              sig: data.sig,
-              aad: data.aad,
-              sigOk,
-              time: new Date(data.time),
-              reactions: {},
-              read: false,
-              delivered: true,
-              destroyed: false,
-              edited: false,
-              seq: data.seq,
-              keyEpoch: data.keyEpoch,
-              replyTo: data.replyTo,
-              destructAt,
-              destructSecs: data.destructSecs,
+      const tr = new SecureTransport(
+        roomCode,
+        transportMode,
+        {
+          onStatus: (st) => {
+            setTransportStatus(st)
+            if (st.state === 'connected') {
+              addLog('RELAY_CONNECTED', `Đã kết nối ${st.brokerName} (WSS Zero-Knowledge)`, 'success')
+            } else if (st.state === 'reconnecting') {
+              addLog('RELAY_RETRY', st.detail, 'warning')
             }
-            setMsgs((p) => [...p, msg])
-            setAtBottom(true)
-            if (document.hidden) setUnread((n) => n + 1)
-            if (soundOnRef.current) playMsg()
-            addLog(
-              'DECRYPT_DONE',
-              `${data.sender} → ${sigOk ? '✓ sig valid' : '✗ sig INVALID'} · Epoch#${data.keyEpoch} · Seq#${data.seq}`,
-              sigOk ? 'success' : 'error',
-            )
-            if (!sigOk) addToast('⚠️ Chữ ký ECDSA không hợp lệ!', 'error')
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err)
-            addLog('DECRYPT_FAIL', `AES-GCM AuthTag/AAD mismatch — nghi ngờ MITM! ${errMsg}`, 'error')
-            addToast('🚨 Giải mã thất bại! Phát hiện tấn công MITM?', 'error')
-            if (soundOnRef.current) playError()
-          }
+          },
+          onRelayReady: () => {
+            const curKeys = myKeysRef.current
+            if (curKeys && !peerOnlineRef.current) {
+              sendPresence(tr, curKeys, roomCode)
+            }
+          },
+          onPacket: (data) => {
+            void (async () => {
+              if (!data || data.room !== roomCode) return
+              const curMe = meRef.current
+              const curKeys = myKeysRef.current
+              if (!curMe || !curKeys) return
+
+              if (data.type === 'PRESENCE') {
+                if (data.agentId === curMe) return
+                // Reply with our presence so the peer also derives the shared key
+                sendPresence(tr, curKeys, roomCode)
+                await processPeerPresence(data, curKeys, roomCode)
+                return
+              }
+
+              if (data.type === 'MSG') {
+                const epochRec = keyHistoryRef.current.get(data.keyEpoch)
+                const sk = epochRec?.sharedKey || sharedKeyRef.current
+                const peerPub = epochRec?.peerECDSAPub || peerECDSAPubRef.current
+                if (!sk || data.sender === curMe) return
+
+                if (seenMsgIdsRef.current.has(data.id)) {
+                  addLog('ANTI_REPLAY', `Chặn tin nhắn trùng lặp ID ${data.id.slice(-8)}!`, 'error')
+                  addToast('🚫 Phát hiện Replay Attack! Tin nhắn trùng lặp bị chặn.', 'error')
+                  return
+                }
+                if (data.seq <= peerSeqRef.current) {
+                  addLog('ANTI_REPLAY', `Seq#${data.seq} ≤ Seq#${peerSeqRef.current} — bị chặn!`, 'error')
+                  addToast('🚫 Phát hiện Replay Attack (Seq không hợp lệ)!', 'error')
+                  return
+                }
+                const msgAge = Date.now() - new Date(data.time).getTime()
+                if (msgAge > 120_000 || msgAge < -60_000) {
+                  addLog('ANTI_REPLAY', `Timestamp ngoài cửa sổ cho phép (${Math.floor(msgAge / 1000)}s)!`, 'error')
+                  addToast('🚫 Tin nhắn ngoài cửa sổ thời gian — nghi ngờ Replay Attack!', 'error')
+                  return
+                }
+
+                const expectedAad = buildAAD(roomCode, data.sender, data.id, data.seq)
+                if (data.aad !== expectedAad) {
+                  addLog('AAD_MISMATCH', 'Metadata AAD không khớp gói tin!', 'error')
+                  addToast('🚨 Phát hiện giả mạo metadata (AAD)!', 'error')
+                  return
+                }
+
+                if (seenMsgIdsRef.current.size >= MAX_SEEN_IDS) {
+                  const first = seenMsgIdsRef.current.values().next().value
+                  if (first) seenMsgIdsRef.current.delete(first)
+                }
+                seenMsgIdsRef.current.add(data.id)
+                peerSeqRef.current = data.seq
+
+                try {
+                  const sigOk = peerPub
+                    ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
+                    : false
+                  const plainText = await decryptAES(data.iv, data.ct, sk, data.aad)
+                  const destructAt = data.destructSecs > 0 ? Date.now() + data.destructSecs * 1000 : null
+                  const msg: ChatMessage = {
+                    id: data.id,
+                    sender: data.sender,
+                    plainText,
+                    iv: data.iv,
+                    ct: data.ct,
+                    sig: data.sig,
+                    aad: data.aad,
+                    sigOk,
+                    time: new Date(data.time),
+                    reactions: {},
+                    read: false,
+                    delivered: true,
+                    destroyed: false,
+                    edited: false,
+                    seq: data.seq,
+                    keyEpoch: data.keyEpoch,
+                    replyTo: data.replyTo,
+                    destructAt,
+                    destructSecs: data.destructSecs,
+                  }
+                  setMsgs((p) => [...p, msg])
+                  setAtBottom(true)
+                  if (document.hidden) setUnread((n) => n + 1)
+                  if (soundOnRef.current) playMsg()
+                  addLog(
+                    'DECRYPT_DONE',
+                    `${data.sender} → ${sigOk ? '✓ sig valid' : '✗ sig INVALID'} · Epoch#${data.keyEpoch} · Seq#${data.seq}`,
+                    sigOk ? 'success' : 'error',
+                  )
+                  if (!sigOk) addToast('⚠️ Chữ ký ECDSA không hợp lệ!', 'error')
+                } catch (err) {
+                  const errMsg = err instanceof Error ? err.message : String(err)
+                  addLog('DECRYPT_FAIL', `AES-GCM AuthTag/AAD mismatch — nghi ngờ MITM! ${errMsg}`, 'error')
+                  addToast('🚨 Giải mã thất bại! Phát hiện tấn công MITM?', 'error')
+                  if (soundOnRef.current) playError()
+                }
+                return
+              }
+
+              if (data.type === 'EDIT') {
+                const epochRec = keyHistoryRef.current.get(data.keyEpoch)
+                const sk = epochRec?.sharedKey || sharedKeyRef.current
+                const peerPub = epochRec?.peerECDSAPub || peerECDSAPubRef.current
+                if (!sk || data.sender === curMe) return
+                try {
+                  const sigOk = peerPub
+                    ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
+                    : false
+                  const newText = await decryptAES(data.iv, data.ct, sk, data.aad)
+                  setMsgs((p) =>
+                    p.map((m) =>
+                      m.id === data.msgId && m.sender === data.sender
+                        ? { ...m, plainText: newText, sigOk, edited: true, iv: data.iv, ct: data.ct, sig: data.sig, aad: data.aad, keyEpoch: data.keyEpoch }
+                        : m,
+                    ),
+                  )
+                  addLog('MSG_EDIT', `Tin nhắn ${data.msgId.slice(-6)} được sửa bởi ${data.sender}`, 'info')
+                } catch {
+                  addLog('EDIT_FAIL', 'Không thể giải mã bản chỉnh sửa (AuthTag lỗi)', 'error')
+                }
+                return
+              }
+
+              if (data.type === 'READ') {
+                if (data.sender === curMe) return
+                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, read: true } : m)))
+                return
+              }
+
+              if (data.type === 'TYPING') {
+                if (data.sender === curMe) return
+                setPeerTyping(data.isTyping)
+                return
+              }
+
+              if (data.type === 'REACT') {
+                if (data.sender === curMe) return
+                setMsgs((p) =>
+                  p.map((m) =>
+                    m.id === data.msgId
+                      ? { ...m, reactions: toggleReactionMap(m.reactions, data.emoji, data.sender) }
+                      : m,
+                  ),
+                )
+                return
+              }
+
+              if (data.type === 'PIN') {
+                if (data.sender === curMe) return
+                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, pinned: data.pinned } : m)))
+                return
+              }
+
+              if (data.type === 'DELETE') {
+                setMsgs((p) =>
+                  p.map((m) => (m.id === data.msgId && m.sender === data.sender ? { ...m, destroyed: true } : m)),
+                )
+                return
+              }
+
+              if (data.type === 'DISCONNECT') {
+                const pa = data.agentId || 'Đối phương'
+                setPeerOnline(false)
+                peerOnlineRef.current = false
+                setPeerTyping(false)
+                peerSidRef.current = null
+                setMsgs((p) => [
+                  ...p,
+                  {
+                    id: genId(),
+                    sender: 'system',
+                    plainText: `⚠️ ${pa} đã ngắt kết nối`,
+                    system: true,
+                    time: new Date(),
+                    reactions: {},
+                    read: true,
+                    delivered: true,
+                    destroyed: false,
+                    edited: false,
+                  },
+                ])
+                addLog('PEER_DISCONNECTED', `${pa} đã rời phòng`, 'warning')
+                addToast(`⚠️ ${pa} đã ngắt kết nối`, 'warning')
+                if (soundOnRef.current) playError()
+                return
+              }
+
+              if (data.type === 'KEY_ROTATE') {
+                if (data.sender === curMe) return
+                const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
+                const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
+                const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
+                keyEpochRef.current = nextEpoch
+                recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
+
+                const updPeer: PeerInfo = {
+                  agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
+                  ecdhPubHex: data.ecdhPubHex,
+                  ecdsaPubHex: data.ecdsaPubHex,
+                  fp: data.fp,
+                  sid: data.sid,
+                }
+                setPeerInfo(updPeer)
+                peerInfoRef.current = updPeer
+                setSharedKey(newSk)
+                sharedKeyRef.current = newSk
+                setPeerECDSAPub(newPeerPub)
+                peerECDSAPubRef.current = newPeerPub
+                peerSidRef.current = data.sid
+                peerSeqRef.current = -1
+                setRotations((r) => r + 1)
+                setPeerVerified(false)
+                addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
+                addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
+                setMsgs((p) => [
+                  ...p,
+                  {
+                    id: genId(),
+                    sender: 'system',
+                    plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
+                    system: true,
+                    time: new Date(),
+                    reactions: {},
+                    read: true,
+                    delivered: true,
+                    destroyed: false,
+                    edited: false,
+                  },
+                ])
+                return
+              }
+
+              if (data.type === 'PING') {
+                if (data.sender === curMe) return
+                tr.send({ type: 'PONG', sender: curMe, ts: data.ts, room: roomCode })
+                return
+              }
+
+              if (data.type === 'PONG') {
+                if (data.sender === curMe) return
+                setPingMs(Math.max(1, Date.now() - data.ts))
+              }
+            })()
+          },
+        },
+        customBroker,
+      )
+
+      transportRef.current = tr
+      await tr.start()
+      sendPresence(tr, keys, roomCode)
+      startPing(tr, roomCode)
+
+      // Repeat PRESENCE beacon every 3s while waiting for a peer on another device
+      stopPresenceBeacon()
+      presenceBeaconRef.current = setInterval(() => {
+        if (peerOnlineRef.current) {
+          stopPresenceBeacon()
           return
         }
-
-        if (data.type === 'EDIT') {
-          const epochRec = keyHistoryRef.current.get(data.keyEpoch)
-          const sk = epochRec?.sharedKey || sharedKeyRef.current
-          const peerPub = epochRec?.peerECDSAPub || peerECDSAPubRef.current
-          if (!sk || data.sender === curMe) return
-          try {
-            const sigOk = peerPub
-              ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
-              : false
-            const newText = await decryptAES(data.iv, data.ct, sk, data.aad)
-            setMsgs((p) =>
-              p.map((m) =>
-                m.id === data.msgId && m.sender === data.sender
-                  ? { ...m, plainText: newText, sigOk, edited: true, iv: data.iv, ct: data.ct, sig: data.sig, aad: data.aad, keyEpoch: data.keyEpoch }
-                  : m,
-              ),
-            )
-            addLog('MSG_EDIT', `Tin nhắn ${data.msgId.slice(-6)} được sửa bởi ${data.sender}`, 'info')
-          } catch {
-            addLog('EDIT_FAIL', 'Không thể giải mã bản chỉnh sửa (AuthTag lỗi)', 'error')
-          }
-          return
+        const curKeys = myKeysRef.current
+        if (curKeys && transportRef.current === tr) {
+          sendPresence(tr, curKeys, roomCode)
         }
+      }, 3000)
 
-        if (data.type === 'READ') {
-          if (data.sender === curMe) return
-          setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, read: true } : m)))
-          return
-        }
-
-        if (data.type === 'TYPING') {
-          if (data.sender === curMe) return
-          setPeerTyping(data.isTyping)
-          return
-        }
-
-        if (data.type === 'REACT') {
-          if (data.sender === curMe) return
-          setMsgs((p) =>
-            p.map((m) =>
-              m.id === data.msgId
-                ? { ...m, reactions: toggleReactionMap(m.reactions, data.emoji, data.sender) }
-                : m,
-            ),
-          )
-          return
-        }
-
-        if (data.type === 'PIN') {
-          if (data.sender === curMe) return
-          setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, pinned: data.pinned } : m)))
-          return
-        }
-
-        if (data.type === 'DELETE') {
-          setMsgs((p) =>
-            p.map((m) => (m.id === data.msgId && m.sender === data.sender ? { ...m, destroyed: true } : m)),
-          )
-          return
-        }
-
-        if (data.type === 'DISCONNECT') {
-          const pa = data.agentId || 'Đối phương'
-          setPeerOnline(false)
-          setPeerTyping(false)
-          peerSidRef.current = null
-          stopPing()
-          setMsgs((p) => [
-            ...p,
-            {
-              id: genId(),
-              sender: 'system',
-              plainText: `⚠️ ${pa} đã ngắt kết nối`,
-              system: true,
-              time: new Date(),
-              reactions: {},
-              read: true,
-              delivered: true,
-              destroyed: false,
-              edited: false,
-            },
-          ])
-          addLog('PEER_DISCONNECTED', `${pa} đã rời phòng`, 'warning')
-          addToast(`⚠️ ${pa} đã ngắt kết nối`, 'warning')
-          if (soundOnRef.current) playError()
-          return
-        }
-
-        if (data.type === 'KEY_ROTATE') {
-          if (data.sender === curMe) return
-          const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
-          const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
-          const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
-          keyEpochRef.current = nextEpoch
-          recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
-
-          const updPeer: PeerInfo = {
-            agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
-            ecdhPubHex: data.ecdhPubHex,
-            ecdsaPubHex: data.ecdsaPubHex,
-            fp: data.fp,
-            sid: data.sid,
-          }
-          setPeerInfo(updPeer)
-          peerInfoRef.current = updPeer
-          setSharedKey(newSk)
-          sharedKeyRef.current = newSk
-          setPeerECDSAPub(newPeerPub)
-          peerECDSAPubRef.current = newPeerPub
-          peerSidRef.current = data.sid
-          peerSeqRef.current = -1
-          setRotations((r) => r + 1)
-          setPeerVerified(false)
-          addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
-          addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
-          setMsgs((p) => [
-            ...p,
-            {
-              id: genId(),
-              sender: 'system',
-              plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
-              system: true,
-              time: new Date(),
-              reactions: {},
-              read: true,
-              delivered: true,
-              destroyed: false,
-              edited: false,
-            },
-          ])
-          return
-        }
-
-        if (data.type === 'PING') {
-          if (data.sender === curMe) return
-          const pong: BroadcastPacket = { type: 'PONG', sender: curMe, ts: data.ts, room: roomCode }
-          ch.postMessage(pong)
-          return
-        }
-
-        if (data.type === 'PONG') {
-          if (data.sender === curMe) return
-          setPingMs(Math.max(1, Date.now() - data.ts))
-        }
-      }
-
-      sendPresence(ch, keys, roomCode)
-      startPing(ch, roomCode)
       const onUnload = () => {
         try {
-          const pkt: BroadcastPacket = { type: 'DISCONNECT', agentId: keys.agentId, room: roomCode }
-          ch.postMessage(pkt)
+          tr.send({ type: 'DISCONNECT', agentId: keys.agentId, room: roomCode })
         } catch {
           // Ignore
         }
@@ -730,7 +797,18 @@ export default function App() {
       window.addEventListener('beforeunload', onUnload)
       unloadRef.current = onUnload
     },
-    [addLog, addToast, closeChannel, processPeerPresence, recordKeyEpoch, sendPresence, startPing, stopPing],
+    [
+      addLog,
+      addToast,
+      closeChannel,
+      customBroker,
+      processPeerPresence,
+      recordKeyEpoch,
+      sendPresence,
+      startPing,
+      stopPresenceBeacon,
+      transportMode,
+    ],
   )
 
   const handleLeave = useCallback(() => {
@@ -744,6 +822,7 @@ export default function App() {
     setKeyHistory(new Map())
     setSeqDisplay(0)
     setDecoyMode(false)
+    setTransportStatus(null)
     setPhase('setup')
     setMe(null)
     setRoom(null)
@@ -751,6 +830,7 @@ export default function App() {
     setPeerInfo(null)
     setSharedKey(null)
     setPeerOnline(false)
+    peerOnlineRef.current = false
     setPeerVerified(false)
     setMsgs([])
     setLog([])
@@ -797,21 +877,18 @@ export default function App() {
     addLog('KEY_ROTATION', `Hoàn tất Epoch #${nextEpoch} · SID: ${newKeys.sid} · FP: ${newKeys.fp}`, 'success')
     addToast(`🔄 Đã xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
 
-    const ch = channelRef.current
-    if (ch) {
-      const pkt: BroadcastPacket = {
-        type: 'KEY_ROTATE',
-        sender: curMe,
-        agentId: curKeys.agentId,
-        ecdhPubHex: newKeys.ecdhPubHex,
-        ecdsaPubHex: newKeys.ecdsaPubHex,
-        fp: newKeys.fp,
-        sid: newKeys.sid,
-        keyEpoch: nextEpoch,
-        room: curRoom,
-      }
-      ch.postMessage(pkt)
-    }
+    transportRef.current?.send({
+      type: 'KEY_ROTATE',
+      sender: curMe,
+      agentId: curKeys.agentId,
+      ecdhPubHex: newKeys.ecdhPubHex,
+      ecdsaPubHex: newKeys.ecdsaPubHex,
+      fp: newKeys.fp,
+      sid: newKeys.sid,
+      keyEpoch: nextEpoch,
+      room: curRoom,
+    })
+
     setMsgs((p) => [
       ...p,
       {
@@ -914,15 +991,14 @@ export default function App() {
   const handleReadMsg = useCallback(
     (msgId: string) => {
       if (decoyMode) return
-      const ch = channelRef.current
-      if (!ch || !meRef.current || !roomRef.current) return
-      const pkt: BroadcastPacket = {
+      const tr = transportRef.current
+      if (!tr || !meRef.current || !roomRef.current) return
+      tr.send({
         type: 'READ',
         msgId,
         sender: meRef.current,
         room: roomRef.current,
-      }
-      ch.postMessage(pkt)
+      })
       setMsgs((p) => p.map((m) => (m.id === msgId ? { ...m, read: true } : m)))
     },
     [decoyMode],
@@ -959,7 +1035,7 @@ export default function App() {
         return
       }
       if (!sharedKey || !myKeys || !me || !roomRef.current) return
-      const ch = channelRef.current
+      const tr = transportRef.current
       const seq = mySeqRef.current++
       setSeqDisplay(mySeqRef.current)
       const msgId = genId()
@@ -996,24 +1072,21 @@ export default function App() {
       }
       setMsgs((p) => [...p, msg])
       setAtBottom(true)
-      if (ch) {
-        const pkt: BroadcastPacket = {
-          type: 'MSG',
-          id: msgId,
-          sender: me,
-          iv,
-          ct,
-          sig,
-          aad,
-          seq,
-          keyEpoch: epoch,
-          replyTo: replyPreview,
-          destructSecs: destSecs,
-          time: msgTime.toISOString(),
-          room: roomRef.current,
-        }
-        ch.postMessage(pkt)
-      }
+      tr?.send({
+        type: 'MSG',
+        id: msgId,
+        sender: me,
+        iv,
+        ct,
+        sig,
+        aad,
+        seq,
+        keyEpoch: epoch,
+        replyTo: replyPreview,
+        destructSecs: destSecs,
+        time: msgTime.toISOString(),
+        room: roomRef.current,
+      })
       addLog('VOICE_SENT', `Voice ${fmtDur(voiceData.duration)} · ${bytes}B · Seq#${seq}`, 'success')
       setReplyTo(null)
       setVoiceMode(false)
@@ -1022,7 +1095,6 @@ export default function App() {
   )
 
   const sendMsg = useCallback(async () => {
-    // Decoy mode: fully functional local fake chat
     if (decoyMode && me) {
       if (editingMsg) {
         const text = editText.trim()
@@ -1089,7 +1161,7 @@ export default function App() {
     }
 
     if (!sharedKey || !myKeys || !me || !roomRef.current) return
-    const ch = channelRef.current
+    const tr = transportRef.current
     const curRoom = roomRef.current
     const epoch = keyEpochRef.current
 
@@ -1105,8 +1177,8 @@ export default function App() {
           m.id === editingMsg.id ? { ...m, plainText: text, sigOk, edited: true, iv, ct, sig, aad, keyEpoch: epoch } : m,
         ),
       )
-      if (ch) {
-        const editPkt: BroadcastPacket = {
+      if (tr) {
+        tr.send({
           type: 'EDIT',
           msgId: editingMsg.id,
           sender: me,
@@ -1116,10 +1188,8 @@ export default function App() {
           aad,
           keyEpoch: epoch,
           room: curRoom,
-        }
-        ch.postMessage(editPkt)
-        const typPkt: BroadcastPacket = { type: 'TYPING', sender: me, isTyping: false, room: curRoom }
-        ch.postMessage(typPkt)
+        })
+        tr.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
       }
       setEditingMsg(null)
       setEditText('')
@@ -1150,10 +1220,7 @@ export default function App() {
     setInput('')
     setPendingFile(null)
     setReplyTo(null)
-    if (ch) {
-      const typPkt: BroadcastPacket = { type: 'TYPING', sender: me, isTyping: false, room: curRoom }
-      ch.postMessage(typPkt)
-    }
+    tr?.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current)
 
     const seq = mySeqRef.current++
@@ -1210,36 +1277,33 @@ export default function App() {
     setMsgs((p) => [...p, msg])
     setAtBottom(true)
 
-    if (ch) {
-      const pkt: BroadcastPacket = {
-        type: 'MSG',
-        id: msgId,
-        sender: me,
-        iv,
-        ct,
-        sig,
-        aad,
-        seq,
-        keyEpoch: epoch,
-        replyTo: replyPreview,
-        destructSecs: destSecs,
-        time: msgTime.toISOString(),
-        room: curRoom,
-      }
-      ch.postMessage(pkt)
-    }
+    tr?.send({
+      type: 'MSG',
+      id: msgId,
+      sender: me,
+      iv,
+      ct,
+      sig,
+      aad,
+      seq,
+      keyEpoch: epoch,
+      replyTo: replyPreview,
+      destructSecs: destSecs,
+      time: msgTime.toISOString(),
+      room: curRoom,
+    })
   }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFile, addToast, decoyMode])
 
   const handleInputChange = useCallback((val: string) => {
     setInput(val)
-    const ch = channelRef.current
-    if (!ch || !meRef.current || !roomRef.current) return
+    const tr = transportRef.current
+    if (!tr || !meRef.current || !roomRef.current) return
     const curMe = meRef.current
     const curRoom = roomRef.current
-    ch.postMessage({ type: 'TYPING', sender: curMe, isTyping: true, room: curRoom } satisfies BroadcastPacket)
+    tr.send({ type: 'TYPING', sender: curMe, isTyping: true, room: curRoom })
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current)
     typingTimerRef.current = setTimeout(() => {
-      ch.postMessage({ type: 'TYPING', sender: curMe, isTyping: false, room: curRoom } satisfies BroadcastPacket)
+      tr.send({ type: 'TYPING', sender: curMe, isTyping: false, room: curRoom })
     }, 1500)
   }, [])
 
@@ -1249,15 +1313,14 @@ export default function App() {
     setMsgs((p) =>
       p.map((m) => (m.id === id ? { ...m, reactions: toggleReactionMap(m.reactions, emoji, curMe) } : m)),
     )
-    const ch = channelRef.current
-    if (ch && roomRef.current) {
-      ch.postMessage({
+    if (transportRef.current && roomRef.current) {
+      transportRef.current.send({
         type: 'REACT',
         msgId: id,
         emoji,
         sender: curMe,
         room: roomRef.current,
-      } satisfies BroadcastPacket)
+      })
     }
   }, [])
 
@@ -1273,15 +1336,14 @@ export default function App() {
         return m
       }),
     )
-    const ch = channelRef.current
-    if (ch && curMe && roomRef.current) {
-      ch.postMessage({
+    if (transportRef.current && curMe && roomRef.current) {
+      transportRef.current.send({
         type: 'PIN',
         msgId: id,
         pinned: nextPinned,
         sender: curMe,
         room: roomRef.current,
-      } satisfies BroadcastPacket)
+      })
     }
   }, [])
 
@@ -1291,9 +1353,8 @@ export default function App() {
       if (!curMe) return
       setMsgs((p) => p.map((m) => (m.id === id ? { ...m, destroyed: true } : m)))
       addLog('MSG_DELETE', `Tin nhắn bị xóa bởi ${curMe}`, 'warning')
-      const ch = channelRef.current
-      if (ch && roomRef.current) {
-        ch.postMessage({ type: 'DELETE', msgId: id, sender: curMe, room: roomRef.current } satisfies BroadcastPacket)
+      if (transportRef.current && roomRef.current) {
+        transportRef.current.send({ type: 'DELETE', msgId: id, sender: curMe, room: roomRef.current })
       }
     },
     [addLog],
@@ -1330,7 +1391,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.0',
+        version: 'SecureChat-2.1',
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
@@ -1553,13 +1614,24 @@ export default function App() {
         {phase === 'setup' && (
           <SetupScreen
             initialRoom={initialRoom}
+            transportMode={transportMode}
+            onChangeTransportMode={handleChangeTransportMode}
+            customBroker={customBroker}
+            onChangeCustomBroker={handleChangeCustomBroker}
             onJoin={(code) => void handleJoin(code)}
             darkMode={darkMode}
             onToggleDark={toggleDark}
           />
         )}
 
-        {phase === 'waiting' && <WaitingScreen myAgentId={me} room={room} onLeave={handleLeave} />}
+        {phase === 'waiting' && (
+          <WaitingScreen
+            myAgentId={me}
+            room={room}
+            transportStatus={transportStatus}
+            onLeave={handleLeave}
+          />
+        )}
 
         {(phase === 'ready' || decoyMode) && (
           <>
@@ -1603,6 +1675,7 @@ export default function App() {
                       display: 'flex',
                       alignItems: 'center',
                       gap: 5,
+                      flexWrap: 'wrap',
                     }}
                   >
                     SecureChat
@@ -1620,6 +1693,26 @@ export default function App() {
                         }}
                       >
                         ✓ VERIFIED
+                      </span>
+                    )}
+                    {!decoyMode && transportStatus && (
+                      <span
+                        title={transportStatus.detail}
+                        style={{
+                          fontSize: 8.5,
+                          background: transportStatus.state === 'connected' ? '#E6F1FB' : 'var(--sc-bg3)',
+                          color: transportStatus.state === 'connected' ? '#0C447C' : 'var(--sc-text2)',
+                          border: `0.5px solid ${transportStatus.state === 'connected' ? '#85B7EB' : 'var(--sc-border2)'}`,
+                          borderRadius: 5,
+                          padding: '1px 5px',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {transportStatus.state === 'connected'
+                          ? `🌐 ${transportStatus.brokerName}`
+                          : transportStatus.state === 'local-only'
+                            ? '💻 Local'
+                            : '🟡 Relay…'}
                       </span>
                     )}
                     {decoyMode && (
@@ -2288,7 +2381,7 @@ export default function App() {
                         <>
                           {' '}
                           ·{' '}
-                          <span style={{ color: pingMs < 100 ? '#1D9E75' : pingMs < 300 ? '#854F0B' : '#A32D2D' }}>
+                          <span style={{ color: pingMs < 150 ? '#1D9E75' : pingMs < 400 ? '#854F0B' : '#A32D2D' }}>
                             {pingMs}ms
                           </span>
                         </>
@@ -2476,7 +2569,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.0 · Zero-Server
+                SecureChat v2.1 · Multi-Device E2E
               </span>
             </div>
           </>
