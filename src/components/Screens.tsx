@@ -1,17 +1,32 @@
 import { useState } from 'react'
 import { genRoom, hashDecoyPhrase, normalizeRoomCode } from '../crypto'
+import type { TransportMode, TransportStatus } from '../types'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils'
 
 interface SetupScreenProps {
   initialRoom?: string
+  transportMode: TransportMode
+  onChangeTransportMode: (mode: TransportMode) => void
+  customBroker: string
+  onChangeCustomBroker: (url: string) => void
   onJoin: (roomCode: string) => void
   darkMode: boolean
   onToggleDark: () => void
 }
 
-export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: SetupScreenProps) {
+export function SetupScreen({
+  initialRoom,
+  transportMode,
+  onChangeTransportMode,
+  customBroker,
+  onChangeCustomBroker,
+  onJoin,
+  darkMode,
+  onToggleDark,
+}: SetupScreenProps) {
   const [room, setRoom] = useState(() => (initialRoom ? normalizeRoomCode(initialRoom) : genRoom()))
   const [showDecoy, setShowDecoy] = useState(false)
+  const [showNetSettings, setShowNetSettings] = useState(false)
   const [decoyPhrase, setDecoyPhrase] = useState('')
   const [decoyStored, setDecoyStored] = useState(false)
   const [hasDecoy, setHasDecoy] = useState(() => Boolean(safeStorageGet('sc-decoy-hash', true)))
@@ -41,7 +56,7 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
         justifyContent: 'center',
         height: '100%',
         overflowY: 'auto',
-        gap: 16,
+        gap: 14,
         padding: 20,
         position: 'relative',
         background: 'var(--sc-bg1)',
@@ -69,22 +84,22 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
       <div style={{ textAlign: 'center' }}>
         <div
           style={{
-            width: 56,
-            height: 56,
+            width: 54,
+            height: 54,
             margin: '0 auto 10px',
             borderRadius: 16,
             background: 'linear-gradient(135deg,#1D9E75,#0A5C44)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: 28,
+            fontSize: 27,
             boxShadow: '0 8px 24px rgba(29,158,117,0.35)',
           }}
         >
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.0</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.1</span>
         </div>
         <div
           style={{
@@ -95,7 +110,7 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
             letterSpacing: '0.05em',
           }}
         >
-          ECDH P-256 · HKDF-SHA-256 · AES-256-GCM · ECDSA · PFS
+          ECDH P-256 · HKDF-SHA-256 · AES-256-GCM · ECDSA · MULTI-DEVICE
         </div>
       </div>
 
@@ -106,10 +121,10 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
           borderRadius: 14,
           padding: 18,
           width: '100%',
-          maxWidth: 340,
+          maxWidth: 360,
           display: 'flex',
           flexDirection: 'column',
-          gap: 13,
+          gap: 12,
         }}
       >
         <div
@@ -120,11 +135,98 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
             padding: '8px 12px',
           }}
         >
-          <div style={{ fontSize: 10.5, color: '#0F6E56', lineHeight: 1.65 }}>
-            <strong>🕵️ Danh tính ẩn danh tuyệt đối:</strong>
+          <div style={{ fontSize: 10.5, color: '#0F6E56', lineHeight: 1.6 }}>
+            <strong>🌐 Kết nối đa thiết bị (Zero-Knowledge E2E):</strong>
             <br />
-            ID sinh ngẫu nhiên từ SHA-256 Public Key — không máy chủ, không lưu dữ liệu cá nhân.
+            Hỗ trợ chat giữa <strong>2 máy khác nhau</strong> qua mạng Internet (WSS Relay chỉ thấy dữ liệu đã mã hóa AES-256-GCM & mã phòng đã băm SHA-256).
           </div>
+        </div>
+
+        {/* Transport Mode Selector */}
+        <div>
+          <div
+            style={{
+              fontSize: 10,
+              color: 'var(--sc-text2)',
+              marginBottom: 6,
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+              fontWeight: 600,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+            }}
+          >
+            <span>Chế độ kết nối</span>
+            {transportMode === 'hybrid' && (
+              <button
+                onClick={() => setShowNetSettings((v) => !v)}
+                style={{
+                  fontSize: 9.5,
+                  color: '#1D9E75',
+                  border: 'none',
+                  background: 'none',
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                  padding: 0,
+                  textTransform: 'none',
+                  letterSpacing: 0,
+                }}
+              >
+                {showNetSettings ? 'Ẩn Relay' : '⚙️ Tùy chỉnh Relay'}
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {(
+              [
+                ['hybrid', '🌐 Đa thiết bị (Internet)'],
+                ['local', '💻 Chỉ cùng trình duyệt'],
+              ] as Array<[TransportMode, string]>
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                onClick={() => onChangeTransportMode(m)}
+                style={{
+                  flex: 1,
+                  padding: '7px 8px',
+                  borderRadius: 8,
+                  fontSize: 10.5,
+                  fontWeight: transportMode === m ? 700 : 500,
+                  cursor: 'pointer',
+                  border: `0.5px solid ${transportMode === m ? '#5DCAA5' : 'var(--sc-border1)'}`,
+                  background: transportMode === m ? '#E1F5EE' : 'var(--sc-bg1)',
+                  color: transportMode === m ? '#0F6E56' : 'var(--sc-text2)',
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {transportMode === 'hybrid' && showNetSettings && (
+            <div style={{ marginTop: 8 }}>
+              <input
+                value={customBroker}
+                onChange={(e) => onChangeCustomBroker(e.target.value)}
+                placeholder="Mặc định: tự động EMQX → HiveMQ → Mosquitto"
+                style={{
+                  width: '100%',
+                  padding: '6px 9px',
+                  borderRadius: 7,
+                  fontSize: 10.5,
+                  fontFamily: 'ui-monospace, Consolas, monospace',
+                  border: '0.5px solid var(--sc-border1)',
+                  background: 'var(--sc-bg1)',
+                  color: 'var(--sc-text1)',
+                  outline: 'none',
+                }}
+              />
+              <div style={{ fontSize: 9.5, color: 'var(--sc-text3)', marginTop: 4 }}>
+                Để trống để tự động chọn máy chủ Relay công cộng (WSS) ổn định nhất.
+              </div>
+            </div>
+          )}
         </div>
 
         <div>
@@ -203,6 +305,7 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
           🔐 Tham gia kênh bảo mật
         </button>
 
+        {/* Plausible Deniability */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <button
             onClick={() => setShowDecoy((s) => !s)}
@@ -312,19 +415,19 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
           background: '#E6F1FB',
           border: '0.5px solid #85B7EB',
           borderRadius: 9,
-          padding: '10px 14px',
-          maxWidth: 340,
+          padding: '9px 14px',
+          maxWidth: 360,
           width: '100%',
         }}
       >
-        <div style={{ fontSize: 10.5, color: '#0C447C', lineHeight: 1.7 }}>
-          <strong>📖 Hướng dẫn nhanh:</strong>
+        <div style={{ fontSize: 10.5, color: '#0C447C', lineHeight: 1.65 }}>
+          <strong>📖 Cách kết nối 2 máy khác nhau:</strong>
           <br />
-          1. Nhấn <strong>Tham gia kênh bảo mật</strong>
+          1. Chọn <strong>Đa thiết bị (Internet)</strong> và nhấn <strong>Tham gia kênh</strong>
           <br />
-          2. Nhấn <strong>Mở Tab thứ 2</strong> (hoặc nhập cùng mã phòng ở tab khác)
+          2. Trên máy thứ 2 (điện thoại / PC khác), mở cùng trang web này và nhập <strong>cùng mã phòng</strong>
           <br />
-          3. So sánh <strong>Safety Number</strong> và chat E2E với Voice, File, Markdown!
+          3. Hai máy sẽ tự trao đổi khóa ECDH & hiển thị <strong>Safety Number</strong> để xác minh!
         </div>
       </div>
 
@@ -333,12 +436,12 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
           background: '#FCEBEB',
           border: '0.5px solid #F09595',
           borderRadius: 9,
-          padding: '9px 14px',
-          maxWidth: 340,
+          padding: '8px 14px',
+          maxWidth: 360,
           width: '100%',
         }}
       >
-        <div style={{ fontSize: 10.5, color: '#A32D2D', lineHeight: 1.65 }}>
+        <div style={{ fontSize: 10.5, color: '#A32D2D', lineHeight: 1.6 }}>
           <strong>🚨 Panic Button:</strong> Nhấn{' '}
           <kbd
             style={{
@@ -361,11 +464,15 @@ export function SetupScreen({ initialRoom, onJoin, darkMode, onToggleDark }: Set
 interface WaitingScreenProps {
   myAgentId: string | null
   room: string | null
+  transportStatus: TransportStatus | null
   onLeave: () => void
 }
 
-export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) {
+export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: WaitingScreenProps) {
   const [copied, setCopied] = useState<'code' | 'link' | null>(null)
+  const isLocalhost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
 
   const copyCode = () => {
     if (!room) return
@@ -390,6 +497,14 @@ export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) 
     window.open(getInviteUrl(), '_blank', 'noopener,noreferrer')
   }
 
+  const statusColors: Record<TransportStatus['state'], { bg: string; fg: string; border: string; icon: string }> = {
+    connected: { bg: '#E1F5EE', fg: '#0F6E56', border: '#5DCAA5', icon: '🟢' },
+    connecting: { bg: '#FAEEDA', fg: '#854F0B', border: '#EF9F27', icon: '🟡' },
+    reconnecting: { bg: '#FCEBEB', fg: '#A32D2D', border: '#F09595', icon: '🔄' },
+    'local-only': { bg: '#E6F1FB', fg: '#0C447C', border: '#85B7EB', icon: '💻' },
+  }
+  const st = transportStatus ? statusColors[transportStatus.state] : statusColors.connecting
+
   return (
     <div
       style={{
@@ -398,7 +513,8 @@ export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) 
         alignItems: 'center',
         justifyContent: 'center',
         height: '100%',
-        gap: 16,
+        overflowY: 'auto',
+        gap: 14,
         padding: 24,
         textAlign: 'center',
         background: 'var(--sc-bg1)',
@@ -410,8 +526,29 @@ export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) 
           Đang chờ đối phương tham gia…
         </div>
         <div style={{ fontSize: 11, color: 'var(--sc-text3)' }}>
-          Kết nối ngang hàng cục bộ qua BroadcastChannel API
+          {transportStatus?.state === 'local-only'
+            ? 'Kết nối cục bộ qua BroadcastChannel API'
+            : 'Tự động phát tín hiệu ECDH qua Internet Relay (WSS) & Local'}
         </div>
+      </div>
+
+      {/* Relay Status Pill */}
+      <div
+        style={{
+          padding: '5px 12px',
+          borderRadius: 20,
+          background: st.bg,
+          color: st.fg,
+          border: `0.5px solid ${st.border}`,
+          fontSize: 10.5,
+          fontWeight: 600,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+        }}
+      >
+        <span>{st.icon}</span>
+        <span>{transportStatus?.detail || 'Đang khởi tạo kết nối Relay…'}</span>
       </div>
 
       {myAgentId && (
@@ -472,7 +609,7 @@ export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) 
             boxShadow: '0 2px 10px rgba(29,158,117,0.35)',
           }}
         >
-          🪟 Mở Tab thứ 2 ngay
+          🪟 Mở Tab thứ 2
         </button>
         <button
           onClick={copyCode}
@@ -503,6 +640,23 @@ export function WaitingScreen({ myAgentId, room, onLeave }: WaitingScreenProps) 
           {copied === 'link' ? '✓ Đã chép link' : '🔗 Chép link mời'}
         </button>
       </div>
+
+      {isLocalhost && transportStatus?.state !== 'local-only' && (
+        <div
+          style={{
+            maxWidth: 380,
+            fontSize: 10,
+            color: '#854F0B',
+            background: '#FAEEDA',
+            border: '0.5px solid #EF9F27',
+            borderRadius: 8,
+            padding: '8px 12px',
+            lineHeight: 1.55,
+          }}
+        >
+          💡 <strong>Mẹo dùng 2 máy khi chạy local:</strong> Link <code>localhost</code> chỉ mở được trên máy này. Hãy chạy <code>npm run dev:lan</code> để mở bằng IP LAN trên điện thoại, hoặc deploy lên GitHub Pages / Vercel để 2 máy ở bất kỳ đâu nhập mã <strong>{room}</strong> là kết nối ngay!
+        </div>
+      )}
 
       <button
         onClick={onLeave}

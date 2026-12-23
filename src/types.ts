@@ -2,6 +2,13 @@ export type AppPhase = 'setup' | 'waiting' | 'ready'
 export type TabId = 'chat' | 'encrypt' | 'mitm' | 'log' | 'keys' | 'ai'
 export type LogType = 'error' | 'warning' | 'success' | 'info'
 export type ToastType = 'success' | 'error' | 'warning' | 'info'
+export type TransportMode = 'hybrid' | 'local'
+
+export interface TransportStatus {
+  state: 'connecting' | 'connected' | 'reconnecting' | 'local-only'
+  brokerName: string
+  detail: string
+}
 
 export interface KeyBundle {
   ecdh: CryptoKeyPair
