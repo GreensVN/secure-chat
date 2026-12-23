@@ -379,6 +379,7 @@ export function Bubble({
               destructAt={msg.destructAt}
               destructSecs={msg.destructSecs}
               onDestroy={() => onDestroy(msg.id)}
+              sent={sent}
             />
           )}
         </div>

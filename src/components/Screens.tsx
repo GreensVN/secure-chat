@@ -103,7 +103,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.2</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.3</span>
         </div>
         <div
           style={{
@@ -117,6 +117,25 @@ export function SetupScreen({
           ECDH P-256 · HKDF-SHA-256 · AES-256-GCM · ECDSA · MULTI-DEVICE
         </div>
       </div>
+
+      {initialRoom && hasWebCrypto && (
+        <div
+          style={{
+            background: '#E1F5EE',
+            border: '0.5px solid #5DCAA5',
+            borderRadius: 10,
+            padding: '8px 14px',
+            maxWidth: 360,
+            width: '100%',
+            fontSize: 10.5,
+            color: '#0F6E56',
+            lineHeight: 1.55,
+            textAlign: 'center',
+          }}
+        >
+          📩 Bạn được mời vào phòng <strong>{normalizeRoomCode(initialRoom)}</strong> — nhấn nút bên dưới để tham gia ngay!
+        </div>
+      )}
 
       {!hasWebCrypto && (
         <div
