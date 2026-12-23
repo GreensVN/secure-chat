@@ -1,7 +1,7 @@
 {
   "name": "secure-chat",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "End-to-End Encrypted Multi-Device Anonymous Browser Chat (ECDH P-256 + HKDF-SHA-256 + AES-256-GCM + ECDSA + WSS Relay)",
   "type": "module",
   "scripts": {
@@ -23,7 +23,7 @@
     "@vitejs/plugin-react": "^4.4.1",
     "eslint": "^9.39.4",
     "eslint-plugin-react-hooks": "^7.0.1",
-    "eslint-plugin-react-refresh": "^0.5.2",
+    "eslint-plugin-react-refresh": "^7.0.2",
     "globals": "^17.4.0",
     "typescript": "~5.8.3",
     "typescript-eslint": "^8.58.0",

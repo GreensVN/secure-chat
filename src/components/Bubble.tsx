@@ -79,6 +79,20 @@ export function Bubble({
   const [menu, setMenu] = useState(false)
   const [picker, setPicker] = useState(false)
   const [emojiSearch, setEmojiSearch] = useState('')
+  const wrapperRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!menu && !picker) return
+    const onOutside = (e: PointerEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setMenu(false)
+        setPicker(false)
+        setEmojiSearch('')
+      }
+    }
+    document.addEventListener('pointerdown', onOutside)
+    return () => document.removeEventListener('pointerdown', onOutside)
+  }, [menu, picker])
 
   const reactEntries = Object.entries(msg.reactions || {}).filter(([, users]) => users.length > 0)
   const hasReact = reactEntries.length > 0
@@ -124,6 +138,7 @@ export function Bubble({
 
   const inner = (
     <div
+      ref={wrapperRef}
       style={{
         display: 'flex',
         flexDirection: sent ? 'row-reverse' : 'row',

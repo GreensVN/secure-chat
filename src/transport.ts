@@ -1,7 +1,10 @@
 import type { BroadcastPacket, TransportMode, TransportStatus } from './types'
 import { genId } from './crypto'
 
-const bytesToHex = (buf: ArrayBuffer): string => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('')
+const bytesToHex = (buf: ArrayBuffer): string =>
+  Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
 
 export interface BrokerEndpoint {
   name: string
@@ -17,12 +20,25 @@ export const DEFAULT_BROKERS: BrokerEndpoint[] = [
 const CHUNK_SIZE = 32 * 1024 // 32 KB per chunk to stay well within public MQTT limits
 const CHUNK_TTL_MS = 60_000
 const MAX_DEDUP_IDS = 1500
+const MAX_PENDING_QUEUE = 100
 const CONNECT_TIMEOUT_MS = 6500
 const KEEPALIVE_SEC = 30
 const PING_INTERVAL_MS = 20_000
+const PONG_TIMEOUT_MS = 10_000
 
 const te = new TextEncoder()
 const td = new TextDecoder()
+
+export const isValidRelayUrl = (raw: string): boolean => {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  try {
+    const u = new URL(trimmed)
+    return u.protocol === 'wss:' || u.protocol === 'ws:'
+  } catch {
+    return false
+  }
+}
 
 interface WireEnvelope {
   _pid: string
@@ -188,7 +204,9 @@ export class SecureTransport {
   private connectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
+  private pongTimer: ReturnType<typeof setTimeout> | null = null
   private chunkSweepTimer: ReturnType<typeof setInterval> | null = null
+  private onlineHandler: (() => void) | null = null
 
   private seenPids = new Set<string>()
   private chunkBuffers = new Map<string, ChunkBuffer>()
@@ -204,8 +222,9 @@ export class SecureTransport {
     this.mode = mode
     this.callbacks = callbacks
     this.transportId = `tr_${genId()}`
-    this.brokers = customBrokerUrl?.trim()
-      ? [{ name: 'Custom Relay', url: customBrokerUrl.trim() }, ...DEFAULT_BROKERS]
+    const trimmed = customBrokerUrl?.trim() || ''
+    this.brokers = isValidRelayUrl(trimmed)
+      ? [{ name: 'Custom Relay', url: trimmed }, ...DEFAULT_BROKERS]
       : DEFAULT_BROKERS
   }
 
@@ -246,6 +265,16 @@ export class SecureTransport {
       })
       return
     }
+
+    // Reconnect immediately when device switches Wi-Fi/4G or regains network
+    this.onlineHandler = () => {
+      if (this.closed) return
+      if (!this.relayConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.retryDelayMs = 1500
+        this.connectNextBroker()
+      }
+    }
+    window.addEventListener('online', this.onlineHandler)
 
     // 2. Connect to Public WSS MQTT Relay for cross-device internet communication
     this.connectNextBroker()
@@ -351,6 +380,17 @@ export class SecureTransport {
   private handleMqttPacket(packet: Uint8Array): void {
     const packetType = packet[0] & 0xf0
 
+    // Any incoming MQTT packet proves the connection is alive
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = null
+    }
+
+    // PINGRESP (0xD0)
+    if (packetType === 0xd0) {
+      return
+    }
+
     // CONNACK (0x20)
     if (packetType === 0x20) {
       const returnCode = packet[3] ?? 1
@@ -382,6 +422,18 @@ export class SecureTransport {
       this.pingTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(buildPingReqPacket())
+          // Watchdog: if broker does not reply with PINGRESP within 10s, force failover
+          if (this.pongTimer) clearTimeout(this.pongTimer)
+          const activeWs = this.ws
+          this.pongTimer = setTimeout(() => {
+            if (!this.closed && this.ws === activeWs) {
+              try {
+                activeWs.close()
+              } catch {
+                // Ignore
+              }
+            }
+          }, PONG_TIMEOUT_MS)
         }
       }, PING_INTERVAL_MS)
 
@@ -457,7 +509,7 @@ export class SecureTransport {
 
   private publishRawString(payloadStr: string): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.relayConnected) {
-      if (this.pendingQueue.length < 25) {
+      if (this.pendingQueue.length < MAX_PENDING_QUEUE) {
         this.pendingQueue.push(payloadStr)
       }
       return
@@ -525,6 +577,10 @@ export class SecureTransport {
       clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = null
+    }
   }
 
   private cleanupWs(): void {
@@ -547,6 +603,10 @@ export class SecureTransport {
   close(): void {
     this.closed = true
     this.cleanupWs()
+    if (this.onlineHandler) {
+      window.removeEventListener('online', this.onlineHandler)
+      this.onlineHandler = null
+    }
     if (this.chunkSweepTimer) {
       clearInterval(this.chunkSweepTimer)
       this.chunkSweepTimer = null

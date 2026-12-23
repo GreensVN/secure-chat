@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { genRoom, hashDecoyPhrase, normalizeRoomCode } from '../crypto'
+import { isValidRelayUrl } from '../transport'
 import type { TransportMode, TransportStatus } from '../types'
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils'
 
@@ -31,9 +32,12 @@ export function SetupScreen({
   const [decoyStored, setDecoyStored] = useState(false)
   const [hasDecoy, setHasDecoy] = useState(() => Boolean(safeStorageGet('sc-decoy-hash', true)))
 
+  const hasWebCrypto = typeof window !== 'undefined' && window.isSecureContext && Boolean(window.crypto?.subtle)
+  const customBrokerInvalid = Boolean(customBroker.trim()) && !isValidRelayUrl(customBroker)
+
   const saveDecoy = async () => {
     const normalized = normalizeRoomCode(decoyPhrase)
-    if (!normalized) return
+    if (!normalized || !hasWebCrypto) return
     const digest = await hashDecoyPhrase(normalized)
     safeStorageSet('sc-decoy-hash', digest, true)
     setHasDecoy(true)
@@ -99,7 +103,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.1</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.2</span>
         </div>
         <div
           style={{
@@ -113,6 +117,26 @@ export function SetupScreen({
           ECDH P-256 · HKDF-SHA-256 · AES-256-GCM · ECDSA · MULTI-DEVICE
         </div>
       </div>
+
+      {!hasWebCrypto && (
+        <div
+          style={{
+            background: '#FCEBEB',
+            border: '0.5px solid #F09595',
+            borderRadius: 10,
+            padding: '10px 14px',
+            maxWidth: 360,
+            width: '100%',
+            fontSize: 10.5,
+            color: '#A32D2D',
+            lineHeight: 1.6,
+          }}
+        >
+          <strong>⚠️ Trình duyệt đang chặn WebCrypto (không phải HTTPS):</strong>
+          <br />
+          Khi mở bằng IP LAN dạng <code>http://192.168.x.x</code>, trình duyệt tắt API mã hóa. Hãy mở qua <strong>HTTPS</strong> (deploy lên GitHub Pages / Vercel) hoặc <code>localhost</code> để mã hóa E2E hoạt động.
+        </div>
+      )}
 
       <div
         style={{
@@ -216,14 +240,16 @@ export function SetupScreen({
                   borderRadius: 7,
                   fontSize: 10.5,
                   fontFamily: 'ui-monospace, Consolas, monospace',
-                  border: '0.5px solid var(--sc-border1)',
+                  border: `0.5px solid ${customBrokerInvalid ? '#F09595' : 'var(--sc-border1)'}`,
                   background: 'var(--sc-bg1)',
                   color: 'var(--sc-text1)',
                   outline: 'none',
                 }}
               />
-              <div style={{ fontSize: 9.5, color: 'var(--sc-text3)', marginTop: 4 }}>
-                Để trống để tự động chọn máy chủ Relay công cộng (WSS) ổn định nhất.
+              <div style={{ fontSize: 9.5, color: customBrokerInvalid ? '#A32D2D' : 'var(--sc-text3)', marginTop: 4 }}>
+                {customBrokerInvalid
+                  ? 'URL Relay phải bắt đầu bằng wss:// hoặc ws:// (nếu sai sẽ tự dùng Relay mặc định).'
+                  : 'Để trống để tự động chọn máy chủ Relay công cộng (WSS) ổn định nhất.'}
               </div>
             </div>
           )}
@@ -250,7 +276,7 @@ export function SetupScreen({
               value={room}
               onChange={(e) => setRoom(normalizeRoomCode(e.target.value))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && room.trim()) onJoin(room.trim())
+                if (e.key === 'Enter' && room.trim() && hasWebCrypto) onJoin(room.trim())
               }}
               placeholder="VD: XKCD42"
               style={{
@@ -287,18 +313,18 @@ export function SetupScreen({
         </div>
 
         <button
-          onClick={() => room.trim() && onJoin(room.trim())}
-          disabled={!room.trim()}
+          onClick={() => room.trim() && hasWebCrypto && onJoin(room.trim())}
+          disabled={!room.trim() || !hasWebCrypto}
           style={{
             padding: '11px',
             borderRadius: 9,
             border: 'none',
-            background: room.trim() ? 'linear-gradient(135deg,#1D9E75,#0A7055)' : 'var(--sc-bg3)',
-            color: room.trim() ? 'white' : 'var(--sc-text3)',
+            background: room.trim() && hasWebCrypto ? 'linear-gradient(135deg,#1D9E75,#0A7055)' : 'var(--sc-bg3)',
+            color: room.trim() && hasWebCrypto ? 'white' : 'var(--sc-text3)',
             fontSize: 13,
             fontWeight: 700,
-            cursor: room.trim() ? 'pointer' : 'not-allowed',
-            boxShadow: room.trim() ? '0 3px 12px rgba(29,158,117,0.38)' : 'none',
+            cursor: room.trim() && hasWebCrypto ? 'pointer' : 'not-allowed',
+            boxShadow: room.trim() && hasWebCrypto ? '0 3px 12px rgba(29,158,117,0.38)' : 'none',
             transition: 'all 0.2s',
           }}
         >
@@ -374,7 +400,7 @@ export function SetupScreen({
               />
               <button
                 onClick={() => void saveDecoy()}
-                disabled={!decoyPhrase.trim()}
+                disabled={!decoyPhrase.trim() || !hasWebCrypto}
                 style={{
                   padding: '6px 10px',
                   borderRadius: 6,
@@ -383,7 +409,7 @@ export function SetupScreen({
                   color: 'white',
                   fontSize: 10,
                   fontWeight: 600,
-                  cursor: decoyPhrase.trim() ? 'pointer' : 'not-allowed',
+                  cursor: decoyPhrase.trim() && hasWebCrypto ? 'pointer' : 'not-allowed',
                 }}
               >
                 {decoyStored ? '✓ Đã lưu' : 'Lưu'}
@@ -425,7 +451,7 @@ export function SetupScreen({
           <br />
           1. Chọn <strong>Đa thiết bị (Internet)</strong> và nhấn <strong>Tham gia kênh</strong>
           <br />
-          2. Trên máy thứ 2 (điện thoại / PC khác), mở cùng trang web này và nhập <strong>cùng mã phòng</strong>
+          2. Trên máy thứ 2 (điện thoại / PC khác), mở cùng trang web HTTPS này và nhập <strong>cùng mã phòng</strong>
           <br />
           3. Hai máy sẽ tự trao đổi khóa ECDH & hiển thị <strong>Safety Number</strong> để xác minh!
         </div>
@@ -473,6 +499,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
   const isLocalhost =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
 
   const copyCode = () => {
     if (!room) return
@@ -491,6 +518,17 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
     navigator.clipboard?.writeText(getInviteUrl()).catch(() => undefined)
     setCopied('link')
     setTimeout(() => setCopied(null), 2000)
+  }
+
+  const shareInvite = () => {
+    if (!canNativeShare || !room) return
+    navigator
+      .share({
+        title: `SecureChat — Phòng ${room}`,
+        text: `Tham gia phòng chat mã hóa E2E SecureChat với mã: ${room}`,
+        url: getInviteUrl(),
+      })
+      .catch(() => undefined)
   }
 
   const openSecondTab = () => {
@@ -639,6 +677,22 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
         >
           {copied === 'link' ? '✓ Đã chép link' : '🔗 Chép link mời'}
         </button>
+        {canNativeShare && (
+          <button
+            onClick={shareInvite}
+            style={{
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: '0.5px solid var(--sc-border1)',
+              background: 'var(--sc-bg2)',
+              cursor: 'pointer',
+              fontSize: 11,
+              color: 'var(--sc-text2)',
+            }}
+          >
+            📤 Chia sẻ
+          </button>
+        )}
       </div>
 
       {isLocalhost && transportStatus?.state !== 'local-only' && (
@@ -654,7 +708,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
             lineHeight: 1.55,
           }}
         >
-          💡 <strong>Mẹo dùng 2 máy khi chạy local:</strong> Link <code>localhost</code> chỉ mở được trên máy này. Hãy chạy <code>npm run dev:lan</code> để mở bằng IP LAN trên điện thoại, hoặc deploy lên GitHub Pages / Vercel để 2 máy ở bất kỳ đâu nhập mã <strong>{room}</strong> là kết nối ngay!
+          💡 <strong>Mẹo dùng 2 máy:</strong> Trình duyệt yêu cầu <strong>HTTPS</strong> cho WebCrypto khi mở từ máy khác. Hãy deploy lên <strong>GitHub Pages</strong> hoặc <strong>Vercel</strong> rồi mở cùng link trên 2 máy và nhập mã <strong>{room}</strong>!
         </div>
       )}
 
