@@ -208,6 +208,31 @@ export default function App() {
     }
   }, [])
 
+  const startPresenceBeacon = useCallback(
+    (tr: SecureTransport, roomCode: string) => {
+      stopPresenceBeacon()
+      presenceBeaconRef.current = setInterval(() => {
+        if (peerOnlineRef.current) {
+          stopPresenceBeacon()
+          return
+        }
+        const curKeys = myKeysRef.current
+        if (curKeys && transportRef.current === tr) {
+          tr.send({
+            type: 'PRESENCE',
+            agentId: curKeys.agentId,
+            ecdhPubHex: curKeys.ecdhPubHex,
+            ecdsaPubHex: curKeys.ecdsaPubHex,
+            fp: curKeys.fp,
+            sid: curKeys.sid,
+            room: roomCode,
+          })
+        }
+      }, 3000)
+    },
+    [stopPresenceBeacon],
+  )
+
   const closeChannel = useCallback(() => {
     stopPresenceBeacon()
     if (transportRef.current) {
@@ -462,6 +487,11 @@ export default function App() {
     async (rawCode: string) => {
       const roomCode = normalizeRoomCode(rawCode)
       if (!roomCode) return
+      if (!window.isSecureContext || !window.crypto?.subtle) {
+        addToast('⚠️ Cần mở bằng HTTPS (hoặc localhost) để sử dụng WebCrypto E2E!', 'error')
+        addLog('CRYPTO_UNAVAILABLE', 'window.crypto.subtle bị chặn trên kết nối HTTP không bảo mật', 'error')
+        return
+      }
 
       // Plausible Deniability check via SHA-256 hash
       const storedDecoyHash = safeStorageGet('sc-decoy-hash', true)
@@ -518,7 +548,7 @@ export default function App() {
           },
           onRelayReady: () => {
             const curKeys = myKeysRef.current
-            if (curKeys && !peerOnlineRef.current) {
+            if (curKeys) {
               sendPresence(tr, curKeys, roomCode)
             }
           },
@@ -703,8 +733,9 @@ export default function App() {
                   },
                 ])
                 addLog('PEER_DISCONNECTED', `${pa} đã rời phòng`, 'warning')
-                addToast(`⚠️ ${pa} đã ngắt kết nối`, 'warning')
+                addToast(`⚠️ ${pa} đã ngắt kết nối — đang chờ kết nối lại…`, 'warning')
                 if (soundOnRef.current) playError()
+                startPresenceBeacon(tr, roomCode)
                 return
               }
 
@@ -775,17 +806,7 @@ export default function App() {
       startPing(tr, roomCode)
 
       // Repeat PRESENCE beacon every 3s while waiting for a peer on another device
-      stopPresenceBeacon()
-      presenceBeaconRef.current = setInterval(() => {
-        if (peerOnlineRef.current) {
-          stopPresenceBeacon()
-          return
-        }
-        const curKeys = myKeysRef.current
-        if (curKeys && transportRef.current === tr) {
-          sendPresence(tr, curKeys, roomCode)
-        }
-      }, 3000)
+      startPresenceBeacon(tr, roomCode)
 
       const onUnload = () => {
         try {
@@ -806,7 +827,7 @@ export default function App() {
       recordKeyEpoch,
       sendPresence,
       startPing,
-      stopPresenceBeacon,
+      startPresenceBeacon,
       transportMode,
     ],
   )
@@ -906,10 +927,13 @@ export default function App() {
     ])
   }, [addLog, addToast, recordKeyEpoch])
 
-  // Auto-rotation interval
+  // Auto-rotation interval (deterministic leader election prevents simultaneous ECDH key divergence)
   useEffect(() => {
     if (!autoRotateMins || !peerOnline || decoyMode) return
     const id = setInterval(() => {
+      const curMe = meRef.current
+      const curPeer = peerInfoRef.current
+      if (curPeer && curMe && curMe > curPeer.agentId) return
       void rotateKeys()
     }, autoRotateMins * 60 * 1000)
     return () => clearInterval(id)
@@ -1391,7 +1415,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.1',
+        version: 'SecureChat-2.2',
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
@@ -2569,7 +2593,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.1 · Multi-Device E2E
+                SecureChat v2.2 · Multi-Device E2E
               </span>
             </div>
           </>
