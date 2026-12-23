@@ -13,7 +13,7 @@ export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
     ['2', 'IV & AAD Binding', 'Sinh 96-bit CSPRNG nonce + gắn AAD (Room | Sender | ID | Seq#)', '#C0DD97', '#27500A'],
     ['3', 'AES-256-GCM (AEAD)', 'Mã hóa đồng thời tạo 128-bit authentication tag bảo vệ ciphertext + AAD', '#9FE1CB', '#085041'],
     ['4', 'ECDSA Encrypt-then-Sign', 'Ký số P-256/SHA-256 trên (AAD ‖ IV ‖ Ciphertext) chống giả mạo', '#CECBF6', '#3C3489'],
-    ['5', 'Anti-Replay Check', 'Kiểm tra Seen-ID Set + Sequence # tăng đơn điệu + cửa sổ 60s', '#FAC775', '#854F0B'],
+    ['5', 'Anti-Replay Check', 'Kiểm tra Seen-ID Set + Sequence # tăng đơn điệu + cửa sổ 120s', '#FAC775', '#854F0B'],
     ['6', 'Verify & Decrypt', 'Xác minh chữ ký ECDSA trước khi giải mã AES-GCM + đối chiếu AAD', '#9FE1CB', '#085041'],
   ]
 
@@ -44,7 +44,7 @@ export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 10 }}>
-          Quy trình mã hóa End-to-End v2.0
+          Quy trình mã hóa End-to-End v2.2
         </div>
         {steps.map(([n, name, desc, bg, fg], i) => (
           <div key={n} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: i < steps.length - 1 ? 8 : 0 }}>
@@ -615,9 +615,9 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
 
   const links = new Set<string>()
   const piiFlags: string[] = []
-  const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g
-  const phoneRe = /(?:\+84|0)[35789]\d{8}\b/g
-  const tokenRe = /(?:sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,})/g
+  const emailRe = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/
+  const phoneRe = /(?:\+84|0)[35789]\d{8}\b/
+  const tokenRe = /(?:sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,})/
   const urlRe = /https?:\/\/[^\s<>"]+/g
 
   for (const m of textMsgs) {
@@ -713,7 +713,7 @@ export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null })
       } else if (provider === 'gemini') {
         const prompt = `Bạn là trợ lý bảo mật trong SecureChat. Trả lời ngắn gọn bằng tiếng Việt.\n\nNgữ cảnh cuộc trò chuyện:\n${buildContext()}\n\nCâu hỏi: ${qText}`
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
