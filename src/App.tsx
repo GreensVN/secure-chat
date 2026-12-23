@@ -159,6 +159,8 @@ export default function App() {
   const keyHistoryRef = useRef<Map<number, KeyEpochRecord>>(new Map())
   const keyEpochRef = useRef(0)
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const peerTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastPeerSeenRef = useRef<number>(0)
   const presenceBeaconRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const meRef = useRef<string | null>(null)
   const roomRef = useRef<string | null>(null)
@@ -255,6 +257,10 @@ export default function App() {
       clearTimeout(typingTimerRef.current)
       typingTimerRef.current = null
     }
+    if (peerTypingTimerRef.current) {
+      clearTimeout(peerTypingTimerRef.current)
+      peerTypingTimerRef.current = null
+    }
   }, [stopPing, stopPresenceBeacon])
 
   useEffect(() => {
@@ -285,8 +291,21 @@ export default function App() {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showPanic) {
+          setShowPanic(false)
+          panicCountRef.current = 0
+          return
+        }
         if (lightboxImg) {
           setLightboxImg(null)
+          return
+        }
+        if (cryptoMsg) {
+          setCryptoMsg(null)
+          return
+        }
+        if (showFPModal) {
+          setShowFPModal(false)
           return
         }
         panicCountRef.current++
@@ -310,7 +329,7 @@ export default function App() {
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [lightboxImg])
+  }, [lightboxImg, cryptoMsg, showFPModal, showPanic])
 
   useEffect(() => {
     const onVis = () => {
@@ -392,6 +411,33 @@ export default function App() {
       stopPing()
       pingTimerRef.current = setInterval(() => {
         if (!meRef.current || !peerOnlineRef.current) return
+        if (lastPeerSeenRef.current > 0 && Date.now() - lastPeerSeenRef.current > 22_000) {
+          const pa = peerInfoRef.current?.agentId || 'Đối phương'
+          setPeerOnline(false)
+          peerOnlineRef.current = false
+          setPeerTyping(false)
+          peerSidRef.current = null
+          setPingMs(null)
+          addLog('PEER_TIMEOUT', `${pa} mất tín hiệu (>22s không phản hồi)`, 'warning')
+          addToast(`⚠️ ${pa} mất tín hiệu — đang chờ kết nối lại…`, 'warning')
+          setMsgs((p) => [
+            ...p,
+            {
+              id: genId(),
+              sender: 'system',
+              plainText: `⚠️ ${pa} mất kết nối mạng — đang tự động chờ kết nối lại…`,
+              system: true,
+              time: new Date(),
+              reactions: {},
+              read: true,
+              delivered: true,
+              destroyed: false,
+              edited: false,
+            },
+          ])
+          startPresenceBeacon(tr, roomCode)
+          return
+        }
         tr.send({
           type: 'PING',
           sender: meRef.current,
@@ -400,7 +446,7 @@ export default function App() {
         })
       }, 6000)
     },
-    [stopPing],
+    [stopPing, addLog, addToast, startPresenceBeacon],
   )
 
   const recordKeyEpoch = useCallback(
@@ -453,6 +499,7 @@ export default function App() {
       setPeerECDSAPub(ecdsaPub)
       peerECDSAPubRef.current = ecdsaPub
       setMyECDSAPub(keys.ecdsa.publicKey)
+      lastPeerSeenRef.current = Date.now()
       setPeerOnline(true)
       peerOnlineRef.current = true
       setPeerVerified(false)
@@ -561,6 +608,7 @@ export default function App() {
 
               if (data.type === 'PRESENCE') {
                 if (data.agentId === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 // Reply with our presence so the peer also derives the shared key
                 sendPresence(tr, curKeys, roomCode)
                 await processPeerPresence(data, curKeys, roomCode)
@@ -631,8 +679,15 @@ export default function App() {
                     destructAt,
                     destructSecs: data.destructSecs,
                   }
+                  lastPeerSeenRef.current = Date.now()
+                  setPeerTyping(false)
+                  if (peerTypingTimerRef.current) {
+                    clearTimeout(peerTypingTimerRef.current)
+                    peerTypingTimerRef.current = null
+                  }
                   setMsgs((p) => [...p, msg])
                   setAtBottom(true)
+                  tr.send({ type: 'ACK', msgId: data.id, sender: curMe, room: roomCode })
                   if (document.hidden) setUnread((n) => n + 1)
                   if (soundOnRef.current) playMsg()
                   addLog(
@@ -659,6 +714,11 @@ export default function App() {
                   const sigOk = peerPub
                     ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
                     : false
+                  if (!sigOk) {
+                    addLog('EDIT_FAIL', 'Từ chối bản chỉnh sửa do chữ ký ECDSA không hợp lệ!', 'error')
+                    addToast('🚨 Chặn bản chỉnh sửa không hợp lệ!', 'error')
+                    return
+                  }
                   const newText = await decryptAES(data.iv, data.ct, sk, data.aad)
                   setMsgs((p) =>
                     p.map((m) =>
@@ -674,15 +734,34 @@ export default function App() {
                 return
               }
 
+              if (data.type === 'ACK') {
+                if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
+                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true } : m)))
+                return
+              }
+
               if (data.type === 'READ') {
                 if (data.sender === curMe) return
-                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, read: true } : m)))
+                lastPeerSeenRef.current = Date.now()
+                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true, read: true } : m)))
                 return
               }
 
               if (data.type === 'TYPING') {
                 if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 setPeerTyping(data.isTyping)
+                if (peerTypingTimerRef.current) {
+                  clearTimeout(peerTypingTimerRef.current)
+                  peerTypingTimerRef.current = null
+                }
+                if (data.isTyping) {
+                  peerTypingTimerRef.current = setTimeout(() => {
+                    setPeerTyping(false)
+                    peerTypingTimerRef.current = null
+                  }, 4000)
+                }
                 return
               }
 
@@ -786,12 +865,14 @@ export default function App() {
 
               if (data.type === 'PING') {
                 if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 tr.send({ type: 'PONG', sender: curMe, ts: data.ts, room: roomCode })
                 return
               }
 
               if (data.type === 'PONG') {
                 if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 setPingMs(Math.max(1, Date.now() - data.ts))
               }
             })()
@@ -1065,57 +1146,63 @@ export default function App() {
       const msgId = genId()
       const msgTime = new Date()
       const epoch = keyEpochRef.current
-      const aad = buildAAD(roomRef.current, me, msgId, seq)
-      const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
-      const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
-      const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
+      try {
+        const aad = buildAAD(roomRef.current, me, msgId, seq)
+        const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
+        const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
+        const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
 
-      const replyPreview = replyTo
-        ? { id: replyTo.id, sender: replyTo.sender, text: summarizeMessageText(replyTo.plainText, 80) }
-        : null
-      const msg: ChatMessage = {
-        id: msgId,
-        sender: me,
-        plainText: rawText,
-        iv,
-        ct,
-        sig,
-        aad,
-        sigOk,
-        seq,
-        keyEpoch: epoch,
-        time: msgTime,
-        reactions: {},
-        read: false,
-        delivered: true,
-        destroyed: false,
-        edited: false,
-        replyTo: replyPreview,
-        destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
-        destructSecs: destSecs,
+        const replyPreview = replyTo
+          ? { id: replyTo.id, sender: replyTo.sender, text: summarizeMessageText(replyTo.plainText, 80) }
+          : null
+        const msg: ChatMessage = {
+          id: msgId,
+          sender: me,
+          plainText: rawText,
+          iv,
+          ct,
+          sig,
+          aad,
+          sigOk,
+          seq,
+          keyEpoch: epoch,
+          time: msgTime,
+          reactions: {},
+          read: false,
+          delivered: false,
+          destroyed: false,
+          edited: false,
+          replyTo: replyPreview,
+          destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
+          destructSecs: destSecs,
+        }
+        setMsgs((p) => [...p, msg])
+        setAtBottom(true)
+        tr?.send({
+          type: 'MSG',
+          id: msgId,
+          sender: me,
+          iv,
+          ct,
+          sig,
+          aad,
+          seq,
+          keyEpoch: epoch,
+          replyTo: replyPreview,
+          destructSecs: destSecs,
+          time: msgTime.toISOString(),
+          room: roomRef.current,
+        })
+        addLog('VOICE_SENT', `Voice ${fmtDur(voiceData.duration)} · ${bytes}B · Seq#${seq}`, 'success')
+        setReplyTo(null)
+        setVoiceMode(false)
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        addLog('ENCRYPT_FAIL', `Lỗi mã hóa tin nhắn thoại: ${errMsg}`, 'error')
+        addToast('⚠️ Không thể mã hóa tin nhắn thoại', 'error')
       }
-      setMsgs((p) => [...p, msg])
-      setAtBottom(true)
-      tr?.send({
-        type: 'MSG',
-        id: msgId,
-        sender: me,
-        iv,
-        ct,
-        sig,
-        aad,
-        seq,
-        keyEpoch: epoch,
-        replyTo: replyPreview,
-        destructSecs: destSecs,
-        time: msgTime.toISOString(),
-        room: roomRef.current,
-      })
-      addLog('VOICE_SENT', `Voice ${fmtDur(voiceData.duration)} · ${bytes}B · Seq#${seq}`, 'success')
-      setReplyTo(null)
-      setVoiceMode(false)
     },
-    [sharedKey, myKeys, me, replyTo, destSecs, addLog, decoyMode],
+    [sharedKey, myKeys, me, replyTo, destSecs, addLog, addToast, decoyMode],
   )
 
   const sendMsg = useCallback(async () => {
@@ -1253,69 +1340,75 @@ export default function App() {
     const msgTime = new Date()
     const aad = buildAAD(curRoom, me, msgId, seq)
 
-    addLog('ENCRYPT_START', `sender=${me} · len=${rawText.length}ch · Epoch#${epoch}`)
-    const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
-    const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
-    const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
+    try {
+      addLog('ENCRYPT_START', `sender=${me} · len=${rawText.length}ch · Epoch#${epoch}`)
+      const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
+      const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
+      const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
 
-    if (!fileToSend) {
-      addLog('ENCRYPT_DONE', `IV=${iv.slice(0, 16)}… · ${bytes}B · Seq#${seq}`, 'success')
-      setLiveEnc({
+      if (!fileToSend) {
+        addLog('ENCRYPT_DONE', `IV=${iv.slice(0, 16)}… · ${bytes}B · Seq#${seq}`, 'success')
+        setLiveEnc({
+          plainText: rawText,
+          iv,
+          ct: `${ct.slice(0, 88)}…`,
+          sig: `${sig.slice(0, 88)}…`,
+          aad,
+          bytes,
+          sigOk,
+          seq,
+          keyEpoch: epoch,
+        })
+      }
+
+      const replyPreview = curReply
+        ? { id: curReply.id, sender: curReply.sender, text: summarizeMessageText(curReply.plainText, 80) }
+        : null
+
+      const msg: ChatMessage = {
+        id: msgId,
+        sender: me,
         plainText: rawText,
         iv,
-        ct: `${ct.slice(0, 88)}…`,
-        sig: `${sig.slice(0, 88)}…`,
+        ct,
+        sig,
         aad,
-        bytes,
         sigOk,
         seq,
         keyEpoch: epoch,
+        time: msgTime,
+        reactions: {},
+        read: false,
+        delivered: false,
+        destroyed: false,
+        edited: false,
+        replyTo: replyPreview,
+        destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
+        destructSecs: destSecs,
+      }
+      setMsgs((p) => [...p, msg])
+      setAtBottom(true)
+
+      tr?.send({
+        type: 'MSG',
+        id: msgId,
+        sender: me,
+        iv,
+        ct,
+        sig,
+        aad,
+        seq,
+        keyEpoch: epoch,
+        replyTo: replyPreview,
+        destructSecs: destSecs,
+        time: msgTime.toISOString(),
+        room: curRoom,
       })
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err)
+      addLog('ENCRYPT_FAIL', `Lỗi mã hóa tin nhắn: ${errMsg}`, 'error')
+      addToast('⚠️ Không thể mã hóa hoặc gửi tin nhắn', 'error')
     }
-
-    const replyPreview = curReply
-      ? { id: curReply.id, sender: curReply.sender, text: summarizeMessageText(curReply.plainText, 80) }
-      : null
-
-    const msg: ChatMessage = {
-      id: msgId,
-      sender: me,
-      plainText: rawText,
-      iv,
-      ct,
-      sig,
-      aad,
-      sigOk,
-      seq,
-      keyEpoch: epoch,
-      time: msgTime,
-      reactions: {},
-      read: false,
-      delivered: true,
-      destroyed: false,
-      edited: false,
-      replyTo: replyPreview,
-      destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
-      destructSecs: destSecs,
-    }
-    setMsgs((p) => [...p, msg])
-    setAtBottom(true)
-
-    tr?.send({
-      type: 'MSG',
-      id: msgId,
-      sender: me,
-      iv,
-      ct,
-      sig,
-      aad,
-      seq,
-      keyEpoch: epoch,
-      replyTo: replyPreview,
-      destructSecs: destSecs,
-      time: msgTime.toISOString(),
-      room: curRoom,
-    })
   }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFile, addToast, decoyMode])
 
   const handleInputChange = useCallback((val: string) => {
@@ -1415,7 +1508,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.2',
+        version: 'SecureChat-2.3',
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
@@ -1835,6 +1928,23 @@ export default function App() {
                   }}
                 >
                   {soundOn ? '🔊' : '🔇'}
+                </button>
+                <button
+                  onClick={() => {
+                    if (soundOnRef.current) playPanic()
+                    setShowPanic(true)
+                  }}
+                  title="Panic Mode — tự hủy khẩn cấp (hoặc Esc × 3)"
+                  style={{
+                    border: '0.5px solid #F09595',
+                    borderRadius: 20,
+                    padding: '4px 8px',
+                    background: '#FCEBEB',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                  }}
+                >
+                  🚨
                 </button>
                 <button
                   onClick={handleLeave}
@@ -2593,7 +2703,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.2 · Multi-Device E2E
+                SecureChat v2.3 · Multi-Device E2E
               </span>
             </div>
           </>
