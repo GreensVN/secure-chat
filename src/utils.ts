@@ -31,14 +31,6 @@ export const LOGCOL: Record<LogType, [string, string, string]> = {
   info: ['var(--sc-bg2)', 'var(--sc-text2)', 'var(--sc-border2)'],
 }
 
-export const QUICK_MSGS: string[] = [
-  '👋 Xin chào! Kênh bảo mật đã sẵn sàng.',
-  '🔒 Mọi tin nhắn đều được mã hóa AES-256-GCM.',
-  '✅ So sánh Safety Number để xác minh danh tính nhé!',
-  '🔄 Đề xuất xoay khóa PFS sau 5 phút.',
-  '🛡️ Kênh an toàn, trao đổi tự do!',
-]
-
 export const DECOY_REPLIES: string[] = [
   'Ok nha, lát mình qua liền!',
   'Haha nghe hợp lý đó 👍',
@@ -136,30 +128,42 @@ export const agentPal = (id: string) => AGENT_PALETTES[hashStr(id) % AGENT_PALET
 export const agentInit = (id: string): string => (id ? id.replace('Agent-', '').slice(0, 4) : '??')
 
 export const DARK_THEME: Record<string, string> = {
-  '--sc-bg1': '#181816',
-  '--sc-bg2': '#22211E',
-  '--sc-bg3': '#2B2A26',
-  '--sc-text1': '#F0EFE9',
-  '--sc-text2': '#A5A39C',
-  '--sc-text3': '#72706A',
-  '--sc-border1': 'rgba(255,255,255,0.12)',
-  '--sc-border2': 'rgba(255,255,255,0.08)',
+  '--sc-bg1': '#14181D',
+  '--sc-bg2': '#1B2129',
+  '--sc-bg3': '#242C36',
+  '--sc-chat-bg': '#0F1318',
+  '--sc-chat-dot': 'rgba(255,255,255,0.04)',
+  '--sc-bubble-in': '#1E2630',
+  '--sc-accent': '#10B981',
+  '--sc-accent-soft': 'rgba(16,185,129,0.16)',
+  '--sc-accent-ring': 'rgba(16,185,129,0.22)',
+  '--sc-text1': '#F1F5F9',
+  '--sc-text2': '#94A3B8',
+  '--sc-text3': '#64748B',
+  '--sc-border1': 'rgba(255,255,255,0.11)',
+  '--sc-border2': 'rgba(255,255,255,0.07)',
   '--sc-border3': 'rgba(255,255,255,0.04)',
-  '--sc-shadow': 'rgba(0,0,0,0.55)',
+  '--sc-shadow': 'rgba(0,0,0,0.58)',
   '--font-sans': "'Inter','SF Pro Text',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
 }
 
 export const LIGHT_THEME: Record<string, string> = {
   '--sc-bg1': '#FFFFFF',
-  '--sc-bg2': '#F6F5F1',
-  '--sc-bg3': '#ECEBE6',
-  '--sc-text1': '#1A1917',
-  '--sc-text2': '#5B5A55',
-  '--sc-text3': '#8E8C86',
-  '--sc-border1': 'rgba(0,0,0,0.11)',
-  '--sc-border2': 'rgba(0,0,0,0.07)',
-  '--sc-border3': 'rgba(0,0,0,0.04)',
-  '--sc-shadow': 'rgba(0,0,0,0.12)',
+  '--sc-bg2': '#F8FAFC',
+  '--sc-bg3': '#EEF2F6',
+  '--sc-chat-bg': '#F1F5F9',
+  '--sc-chat-dot': 'rgba(15,23,42,0.055)',
+  '--sc-bubble-in': '#FFFFFF',
+  '--sc-accent': '#059669',
+  '--sc-accent-soft': 'rgba(16,185,129,0.12)',
+  '--sc-accent-ring': 'rgba(16,185,129,0.18)',
+  '--sc-text1': '#0F172A',
+  '--sc-text2': '#475569',
+  '--sc-text3': '#94A3B8',
+  '--sc-border1': 'rgba(15,23,42,0.11)',
+  '--sc-border2': 'rgba(15,23,42,0.07)',
+  '--sc-border3': 'rgba(15,23,42,0.04)',
+  '--sc-shadow': 'rgba(15,23,42,0.12)',
   '--font-sans': "'Inter','SF Pro Text',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
 }
 

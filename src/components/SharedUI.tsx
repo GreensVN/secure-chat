@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react'
 import type { ToastItem } from '../types'
 import { agentInit, agentPal, toRelTime, useGlobalClock } from '../utils'
 
-export function Avatar({ agentId, size = 26 }: { agentId?: string | null; size?: number }) {
+export function Avatar({ agentId, size = 28 }: { agentId?: string | null; size?: number }) {
   const pal = agentPal(agentId || '?')
   const init = agentInit(agentId || '?')
   return (
@@ -17,12 +17,12 @@ export function Avatar({ agentId, size = 26 }: { agentId?: string | null; size?:
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontSize: size > 28 ? 10 : 8,
+        fontSize: size > 28 ? 10 : 8.5,
         fontWeight: 700,
         flexShrink: 0,
         userSelect: 'none',
-        boxShadow: '0 1px 4px rgba(0,0,0,0.16)',
-        border: '1.5px solid rgba(255,255,255,0.55)',
+        boxShadow: '0 2px 6px rgba(0,0,0,0.14)',
+        border: '1.5px solid rgba(255,255,255,0.45)',
         fontFamily: 'ui-monospace, Consolas, monospace',
       }}
     >
@@ -33,27 +33,30 @@ export function Avatar({ agentId, size = 26 }: { agentId?: string | null; size?:
 
 export function TypingIndicator({ agentId }: { agentId: string }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 0' }}>
-      <Avatar agentId={agentId} size={22} />
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', animation: 'scFadeIn 0.18s ease' }}>
+      <Avatar agentId={agentId} size={24} />
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 3,
-          background: 'var(--sc-bg2)',
-          border: '0.5px solid var(--sc-border2)',
-          borderRadius: 12,
-          padding: '6px 10px',
+          gap: 4,
+          background: 'var(--sc-bubble-in)',
+          border: '0.5px solid var(--sc-border1)',
+          borderRadius: 16,
+          borderBottomLeftRadius: 5,
+          padding: '8px 12px',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
         }}
       >
         {[0, 1, 2].map((i) => (
           <div
             key={i}
             style={{
-              width: 5,
-              height: 5,
+              width: 5.5,
+              height: 5.5,
               borderRadius: '50%',
-              background: 'var(--sc-text3)',
+              background: 'var(--sc-accent)',
+              opacity: 0.8,
               animation: `scTyping 1s ease-in-out ${i * 0.15}s infinite`,
             }}
           />
@@ -99,11 +102,11 @@ export function DestructBar({
 
   if (!destructAt || !destructSecs || destructSecs <= 0) return null
   const pct = Math.min(100, Math.max(0, (rem / destructSecs) * 100))
-  const col = pct > 60 ? '#1D9E75' : pct > 25 ? '#EF9F27' : '#E24B4A'
+  const col = pct > 60 ? '#10B981' : pct > 25 ? '#F59E0B' : '#EF4444'
 
   return (
-    <div style={{ marginTop: 5 }}>
-      <div style={{ height: 2.5, background: 'rgba(128,128,128,0.18)', borderRadius: 2, overflow: 'hidden' }}>
+    <div style={{ marginTop: 6 }}>
+      <div style={{ height: 3, background: sent ? 'rgba(255,255,255,0.2)' : 'rgba(128,128,128,0.18)', borderRadius: 2, overflow: 'hidden' }}>
         <div
           style={{
             height: '100%',
@@ -116,16 +119,16 @@ export function DestructBar({
       </div>
       <div
         style={{
-          fontSize: 9,
-          marginTop: 2,
+          fontSize: 9.5,
+          marginTop: 3,
           fontFamily: 'ui-monospace, Consolas, monospace',
           color: sent
             ? pct > 25
-              ? 'rgba(255,255,255,0.82)'
-              : '#FFE0B2'
+              ? 'rgba(255,255,255,0.86)'
+              : '#FDE68A'
             : pct > 25
               ? 'var(--sc-text3)'
-              : '#A32D2D',
+              : '#DC2626',
         }}
       >
         ⏳ Tự hủy sau {rem.toFixed(1)}s
@@ -156,10 +159,10 @@ export function ToastContainer({ toasts }: { toasts: ToastItem[] }) {
     >
       {toasts.map((t) => {
         const colors: Record<ToastItem['type'], [string, string, string]> = {
-          success: ['#E1F5EE', '#0F6E56', '#5DCAA5'],
-          error: ['#FCEBEB', '#A32D2D', '#F09595'],
-          warning: ['#FAEEDA', '#854F0B', '#EF9F27'],
-          info: ['#E6F1FB', '#0C447C', '#85B7EB'],
+          success: ['#ECFDF5', '#065F46', '#6EE7B7'],
+          error: ['#FEF2F2', '#991B1B', '#FCA5A5'],
+          warning: ['#FFFBEB', '#92400E', '#FCD34D'],
+          info: ['#EFF6FF', '#1E40AF', '#93C5FD'],
         }
         const [bg, fg, bd] = colors[t.type] || colors.info
         return (
@@ -169,13 +172,13 @@ export function ToastContainer({ toasts }: { toasts: ToastItem[] }) {
               background: bg,
               border: `0.5px solid ${bd}`,
               color: fg,
-              borderRadius: 9,
-              padding: '8px 14px',
+              borderRadius: 11,
+              padding: '9px 14px',
               fontSize: 12,
               fontWeight: 500,
-              boxShadow: '0 4px 16px rgba(0,0,0,0.16)',
-              animation: 'scSlideR 0.25s ease',
-              maxWidth: 300,
+              boxShadow: '0 8px 24px rgba(0,0,0,0.16)',
+              animation: 'scSlideR 0.22s ease',
+              maxWidth: 310,
               lineHeight: 1.45,
             }}
           >

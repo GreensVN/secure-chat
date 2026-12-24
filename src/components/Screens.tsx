@@ -103,7 +103,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.6</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.7</span>
         </div>
         <div
           style={{

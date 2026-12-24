@@ -160,27 +160,30 @@ export function Bubble({
         display: 'flex',
         flexDirection: sent ? 'row-reverse' : 'row',
         alignItems: 'flex-end',
-        gap: 6,
-        paddingBottom: hasReact ? 20 : 0,
+        gap: 8,
+        paddingBottom: hasReact ? 22 : 0,
+        paddingLeft: 4,
+        paddingRight: 4,
         position: 'relative',
-        marginTop: isGrouped ? 2 : 9,
-        borderRadius: 12,
-        background: highlighted ? 'rgba(29,158,117,0.16)' : 'transparent',
+        marginTop: isGrouped ? 3 : 12,
+        borderRadius: 14,
+        background: highlighted ? 'var(--sc-accent-soft)' : 'transparent',
         transition: 'background 0.4s ease',
+        animation: 'scFadeIn 0.16s ease',
       }}
     >
-      {isGrouped ? <div style={{ width: 26, flexShrink: 0 }} /> : <Avatar agentId={msg.sender} />}
-      <div style={{ maxWidth: '75%', position: 'relative' }}>
+      {isGrouped ? <div style={{ width: 28, flexShrink: 0 }} /> : <Avatar agentId={msg.sender} size={28} />}
+      <div style={{ maxWidth: 'min(76%, 560px)', position: 'relative' }}>
         {!sent && !isGrouped && (
           <div
             style={{
-              fontSize: 10,
+              fontSize: 10.5,
               fontWeight: 700,
-              color: '#1D9E75',
-              marginBottom: 3,
-              marginLeft: 2,
+              color: 'var(--sc-accent)',
+              marginBottom: 4,
+              marginLeft: 4,
               fontFamily: 'ui-monospace, Consolas, monospace',
-              letterSpacing: '0.04em',
+              letterSpacing: '0.03em',
             }}
           >
             {msg.sender}
@@ -192,24 +195,25 @@ export function Bubble({
             onClick={() => msg.replyTo && onJumpToMessage?.(msg.replyTo.id)}
             title="Nhấn để cuộn tới tin nhắn gốc"
             style={{
-              marginBottom: 4,
-              padding: '4px 9px',
-              borderRadius: 7,
+              marginBottom: 5,
+              padding: '5px 10px',
+              borderRadius: 10,
               background: 'var(--sc-bg2)',
-              borderLeft: `3px solid ${sent ? '#5DCAA5' : '#1D9E75'}`,
-              fontSize: 10,
+              border: '0.5px solid var(--sc-border2)',
+              borderLeft: '3px solid var(--sc-accent)',
+              fontSize: 10.5,
               color: 'var(--sc-text2)',
               wordBreak: 'break-word',
-              lineHeight: 1.4,
+              lineHeight: 1.45,
               cursor: onJumpToMessage ? 'pointer' : 'default',
             }}
           >
             <span
               style={{
-                fontWeight: 600,
-                color: '#1D9E75',
+                fontWeight: 700,
+                color: 'var(--sc-accent)',
                 fontFamily: 'ui-monospace, Consolas, monospace',
-                fontSize: 9,
+                fontSize: 9.5,
               }}
             >
               ↩ {msg.replyTo.sender}:
@@ -220,6 +224,7 @@ export function Bubble({
         )}
 
         <div
+          className="sc-bubble-card"
           onClick={() => {
             if (!menu && wrapperRef.current) {
               setOpenDown(wrapperRef.current.getBoundingClientRect().top < 270)
@@ -228,22 +233,28 @@ export function Bubble({
             setPicker(false)
           }}
           style={{
-            padding: '7px 11px',
-            borderRadius: 13,
-            borderBottomRightRadius: sent ? 3 : 13,
-            borderBottomLeftRadius: sent ? 13 : 3,
-            background: sent ? 'linear-gradient(135deg,#1D9E75,#0A7055)' : 'var(--sc-bg2)',
-            border: sent ? 'none' : '0.5px solid var(--sc-border2)',
+            padding: imgP ? '7px 8px 8px' : '9px 13px',
+            borderRadius: 18,
+            borderBottomRightRadius: sent ? 5 : 18,
+            borderBottomLeftRadius: sent ? 18 : 5,
+            borderTopRightRadius: sent && isGrouped ? 7 : 18,
+            borderTopLeftRadius: !sent && isGrouped ? 7 : 18,
+            background: sent
+              ? 'linear-gradient(135deg, #10B981 0%, #059669 58%, #047857 100%)'
+              : 'var(--sc-bubble-in)',
+            border: sent ? '0.5px solid rgba(255,255,255,0.16)' : '0.5px solid var(--sc-border1)',
             cursor: 'pointer',
-            boxShadow: sent ? '0 2px 10px rgba(29,158,117,0.28)' : '0 1px 3px rgba(0,0,0,0.06)',
+            boxShadow: sent
+              ? '0 3px 14px rgba(16, 185, 129, 0.24)'
+              : '0 2px 8px rgba(0, 0, 0, 0.06)',
           }}
         >
           {msg.pinned && (
             <div
               style={{
-                fontSize: 9,
-                marginBottom: 3,
-                color: sent ? 'rgba(255,255,255,0.8)' : '#1D9E75',
+                fontSize: 9.5,
+                marginBottom: 4,
+                color: sent ? 'rgba(255,255,255,0.88)' : 'var(--sc-accent)',
                 fontWeight: 600,
               }}
             >
@@ -261,44 +272,58 @@ export function Bubble({
                   onZoomImage(imgP.data, imgP.name)
                 }}
                 style={{
-                  maxWidth: 220,
-                  maxHeight: 200,
-                  borderRadius: 8,
+                  maxWidth: 250,
+                  maxHeight: 230,
+                  borderRadius: 12,
                   display: 'block',
                   cursor: 'zoom-in',
                   objectFit: 'cover',
                 }}
               />
               {imgP.name && (
-                <div style={{ fontSize: 9, marginTop: 3, color: sent ? 'rgba(255,255,255,0.7)' : 'var(--sc-text3)' }}>
+                <div style={{ fontSize: 9.5, marginTop: 4, paddingLeft: 2, color: sent ? 'rgba(255,255,255,0.78)' : 'var(--sc-text3)' }}>
                   {imgP.name}
                 </div>
               )}
             </div>
           ) : voiceP ? (
             <div onClick={(e) => e.stopPropagation()}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
                 <span style={{ fontSize: 15 }}>🎙</span>
                 <span
                   style={{
-                    fontSize: 10,
-                    color: sent ? 'rgba(255,255,255,0.85)' : 'var(--sc-text2)',
+                    fontSize: 10.5,
+                    color: sent ? 'rgba(255,255,255,0.9)' : 'var(--sc-text2)',
                     fontFamily: 'ui-monospace, Consolas, monospace',
                   }}
                 >
                   Tin nhắn thoại · {fmtDur(voiceP.duration || 0)}
                 </span>
               </div>
-              <audio controls src={voiceP.data} style={{ height: 28, maxWidth: 230, width: '100%', display: 'block' }} />
+              <audio controls src={voiceP.data} style={{ height: 30, maxWidth: 240, width: '100%', display: 'block' }} />
             </div>
           ) : fileP ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 22 }}>📎</span>
-              <div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: sent ? 'white' : 'var(--sc-text1)', wordBreak: 'break-all' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0' }}>
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 18,
+                  flexShrink: 0,
+                }}
+              >
+                📎
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: sent ? 'white' : 'var(--sc-text1)', wordBreak: 'break-all' }}>
                   {fileP.name || 'file'}
                 </div>
-                <div style={{ fontSize: 10, color: sent ? 'rgba(255,255,255,0.7)' : 'var(--sc-text3)' }}>
+                <div style={{ fontSize: 10, color: sent ? 'rgba(255,255,255,0.78)' : 'var(--sc-text3)', marginTop: 1 }}>
                   {fmtBytes(fileP.size || 0)} · {fileP.mime || 'binary'}
                 </div>
                 <a
@@ -306,8 +331,10 @@ export function Bubble({
                   download={fileP.name || 'file'}
                   onClick={(e) => e.stopPropagation()}
                   style={{
+                    display: 'inline-block',
+                    marginTop: 3,
                     fontSize: 10.5,
-                    color: sent ? '#E6FFF7' : '#1D9E75',
+                    color: sent ? '#ECFDF5' : 'var(--sc-accent)',
                     textDecoration: 'underline',
                     fontWeight: 600,
                   }}
@@ -317,10 +344,10 @@ export function Bubble({
               </div>
             </div>
           ) : (
-            <div style={{ fontSize: 13, lineHeight: 1.55, wordBreak: 'break-word' }}>
+            <div style={{ fontSize: 13.5, lineHeight: 1.58, wordBreak: 'break-word' }}>
               <MarkdownText text={msg.plainText} sent={sent} />
               {msg.edited && (
-                <span style={{ fontSize: 9, opacity: 0.65, marginLeft: 5, fontStyle: 'italic' }}>(đã sửa)</span>
+                <span style={{ fontSize: 9.5, opacity: 0.72, marginLeft: 5, fontStyle: 'italic' }}>(đã sửa)</span>
               )}
             </div>
           )}
@@ -328,25 +355,25 @@ export function Bubble({
           {showRaw && msg.ct && (
             <div
               style={{
-                marginTop: 6,
+                marginTop: 7,
                 fontSize: 9,
                 fontFamily: 'ui-monospace, Consolas, monospace',
-                color: sent ? 'rgba(255,255,255,0.65)' : 'var(--sc-text3)',
-                background: sent ? 'rgba(0,0,0,0.16)' : 'var(--sc-bg3)',
-                padding: '4px 6px',
-                borderRadius: 5,
+                color: sent ? 'rgba(255,255,255,0.74)' : 'var(--sc-text3)',
+                background: sent ? 'rgba(0,0,0,0.18)' : 'var(--sc-bg2)',
+                padding: '5px 7px',
+                borderRadius: 7,
                 wordBreak: 'break-all',
-                lineHeight: 1.4,
-                borderTop: sent ? '0.5px solid rgba(255,255,255,0.18)' : '0.5px solid var(--sc-border2)',
+                lineHeight: 1.45,
+                borderTop: sent ? '0.5px solid rgba(255,255,255,0.2)' : '0.5px solid var(--sc-border2)',
               }}
             >
-              <span style={{ opacity: 0.7 }}>IV: </span>
+              <span style={{ opacity: 0.72 }}>IV: </span>
               {msg.iv?.slice(0, 16)}…<br />
-              <span style={{ opacity: 0.7 }}>CT: </span>
+              <span style={{ opacity: 0.72 }}>CT: </span>
               {msg.ct.slice(0, 40)}…<br />
               {msg.seq != null && (
                 <>
-                  <span style={{ opacity: 0.7 }}>Seq: </span>#{msg.seq} · Epoch #{msg.keyEpoch ?? 0}
+                  <span style={{ opacity: 0.72 }}>Seq: </span>#{msg.seq} · Epoch #{msg.keyEpoch ?? 0}
                 </>
               )}
             </div>
@@ -356,39 +383,40 @@ export function Bubble({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 5,
-              marginTop: 4,
+              gap: 6,
+              marginTop: 5,
               justifyContent: sent ? 'flex-end' : 'flex-start',
               flexWrap: 'wrap',
             }}
           >
-            <RelTime t={t} style={{ fontSize: 9, color: sent ? 'rgba(255,255,255,0.6)' : 'var(--sc-text3)' }} />
+            <RelTime t={t} style={{ fontSize: 9.5, color: sent ? 'rgba(255,255,255,0.72)' : 'var(--sc-text3)' }} />
             {msg.sigOk !== undefined && (
               <span
+                title={msg.sigOk ? 'Chữ ký ECDSA P-256 hợp lệ' : 'Chữ ký không hợp lệ'}
                 style={{
                   fontSize: 9,
-                  padding: '1px 5px',
-                  borderRadius: 8,
+                  padding: '1px 6px',
+                  borderRadius: 99,
                   background: sent
                     ? 'rgba(255,255,255,0.16)'
                     : msg.sigOk
-                      ? '#E1F5EE'
-                      : '#FCEBEB',
+                      ? 'var(--sc-accent-soft)'
+                      : 'rgba(239,68,68,0.12)',
                   color: sent
-                    ? 'rgba(255,255,255,0.92)'
+                    ? 'rgba(255,255,255,0.95)'
                     : msg.sigOk
-                      ? '#0F6E56'
-                      : '#A32D2D',
-                  border: `0.5px solid ${sent ? 'rgba(255,255,255,0.28)' : msg.sigOk ? '#5DCAA5' : '#F09595'}`,
+                      ? 'var(--sc-accent)'
+                      : '#DC2626',
+                  fontWeight: 600,
                 }}
               >
-                🔒 {msg.sigOk ? '✓' : '✗'} sig
+                🔒 {msg.sigOk ? '✓' : '✗'}
               </span>
             )}
             {sent && (
               <span
                 title={msg.read ? 'Đã đọc' : msg.delivered ? 'Đã gửi' : 'Đang gửi'}
-                style={{ fontSize: 9.5, color: msg.read ? '#E6FFF7' : 'rgba(255,255,255,0.48)' }}
+                style={{ fontSize: 10, fontWeight: 700, color: msg.read ? '#ECFDF5' : 'rgba(255,255,255,0.58)' }}
               >
                 {msg.read ? '✓✓' : msg.delivered ? '✓' : '···'}
               </span>
@@ -409,10 +437,10 @@ export function Bubble({
           <div
             style={{
               position: 'absolute',
-              bottom: -18,
-              [sent ? 'right' : 'left']: 4,
+              bottom: -19,
+              [sent ? 'right' : 'left']: 6,
               display: 'flex',
-              gap: 3,
+              gap: 4,
               flexWrap: 'wrap',
             }}
           >
@@ -424,15 +452,16 @@ export function Bubble({
                   onClick={() => onReact(msg.id, emoji)}
                   title={users.join(', ')}
                   style={{
-                    fontSize: 11,
-                    background: iReacted ? '#E1F5EE' : 'var(--sc-bg1)',
-                    color: iReacted ? '#0F6E56' : 'var(--sc-text1)',
-                    border: `0.5px solid ${iReacted ? '#5DCAA5' : 'var(--sc-border1)'}`,
-                    borderRadius: 10,
-                    padding: '0 5px',
+                    fontSize: 11.5,
+                    background: iReacted ? 'var(--sc-accent-soft)' : 'var(--sc-bg1)',
+                    color: iReacted ? 'var(--sc-accent)' : 'var(--sc-text1)',
+                    border: `0.5px solid ${iReacted ? 'var(--sc-accent)' : 'var(--sc-border1)'}`,
+                    borderRadius: 99,
+                    padding: '1px 7px',
                     cursor: 'pointer',
-                    lineHeight: 1.7,
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+                    lineHeight: 1.6,
+                    fontWeight: iReacted ? 700 : 500,
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.1)',
                   }}
                 >
                   {emoji}
@@ -448,32 +477,25 @@ export function Bubble({
             style={{
               position: 'absolute',
               [sent ? 'right' : 'left']: 0,
-              ...(openDown ? { top: 'calc(100% + 4px)' } : { bottom: 'calc(100% + 4px)' }),
+              ...(openDown ? { top: 'calc(100% + 6px)' } : { bottom: 'calc(100% + 6px)' }),
               background: 'var(--sc-bg1)',
               border: '0.5px solid var(--sc-border1)',
-              borderRadius: 10,
-              padding: 4,
+              borderRadius: 12,
+              padding: 5,
               zIndex: 30,
-              minWidth: 165,
-              boxShadow: '0 6px 24px var(--sc-shadow)',
+              minWidth: 172,
+              boxShadow: '0 10px 30px var(--sc-shadow)',
               animation: 'scFadeIn 0.14s ease',
             }}
           >
             {menuActions.map(([lbl, fn, danger]) => (
               <button
                 key={lbl}
+                className="sc-menu-item"
                 onClick={fn}
                 style={{
-                  display: 'block',
-                  width: '100%',
-                  textAlign: 'left',
-                  padding: '6px 10px',
-                  fontSize: 11.5,
-                  border: 'none',
-                  background: 'none',
-                  cursor: 'pointer',
-                  borderRadius: 6,
-                  color: danger ? '#A32D2D' : 'var(--sc-text1)',
+                  color: danger ? '#EF4444' : 'var(--sc-text1)',
+                  fontWeight: danger ? 600 : 500,
                 }}
               >
                 {lbl}
@@ -487,14 +509,14 @@ export function Bubble({
             style={{
               position: 'absolute',
               [sent ? 'right' : 'left']: 0,
-              ...(openDown ? { top: 'calc(100% + 4px)' } : { bottom: 'calc(100% + 4px)' }),
+              ...(openDown ? { top: 'calc(100% + 6px)' } : { bottom: 'calc(100% + 6px)' }),
               background: 'var(--sc-bg1)',
               border: '0.5px solid var(--sc-border1)',
-              borderRadius: 12,
-              padding: 8,
+              borderRadius: 14,
+              padding: 9,
               zIndex: 30,
-              width: 230,
-              boxShadow: '0 6px 24px var(--sc-shadow)',
+              width: 240,
+              boxShadow: '0 10px 30px var(--sc-shadow)',
               animation: 'scFadeIn 0.14s ease',
             }}
           >
@@ -505,17 +527,17 @@ export function Bubble({
               autoFocus
               style={{
                 width: '100%',
-                padding: '5px 8px',
+                padding: '6px 9px',
                 fontSize: 11,
-                border: '0.5px solid var(--sc-border2)',
-                borderRadius: 6,
+                border: '0.5px solid var(--sc-border1)',
+                borderRadius: 8,
                 background: 'var(--sc-bg2)',
                 color: 'var(--sc-text1)',
                 outline: 'none',
-                marginBottom: 6,
+                marginBottom: 7,
               }}
             />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               {filteredEmojis.map((item) => (
                 <button
                   key={item.e}
@@ -528,8 +550,8 @@ export function Bubble({
                     fontSize: 18,
                     cursor: 'pointer',
                     lineHeight: 1.35,
-                    padding: '2px 3px',
-                    borderRadius: 5,
+                    padding: '3px 4px',
+                    borderRadius: 7,
                     border: 'none',
                     background: 'none',
                   }}
