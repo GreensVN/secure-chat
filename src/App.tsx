@@ -8,6 +8,7 @@ import { AIView, EncryptView, KeysView, MitmView } from './components/Tabs'
 import { VoiceRecorder } from './components/VoiceRecorder'
 import {
   buildAAD,
+  buildKeyRotateInput,
   buildSignatureInput,
   decryptAES,
   deriveSharedKey,
@@ -39,6 +40,8 @@ import type {
   TransportStatus,
 } from './types'
 import {
+  compressImageFile,
+  copyText,
   createDecoyMessages,
   DARK_THEME,
   DECOY_REPLIES,
@@ -60,6 +63,19 @@ import {
 } from './utils'
 
 const MAX_SEEN_IDS = 2000
+
+const scrubMessage = (m: ChatMessage): ChatMessage => ({
+  ...m,
+  plainText: '',
+  iv: undefined,
+  ct: undefined,
+  sig: undefined,
+  aad: undefined,
+  replyTo: null,
+  reactions: {},
+  pinned: false,
+  destroyed: true,
+})
 
 const getInitialRoomFromUrl = (): string => {
   try {
@@ -146,8 +162,25 @@ export default function App() {
   const [showPanic, setShowPanic] = useState(false)
   const [decoyMode, setDecoyMode] = useState(false)
   const [seqDisplay, setSeqDisplay] = useState(0)
+  const [pinnedIdx, setPinnedIdx] = useState(0)
+  const [newBelow, setNewBelow] = useState(0)
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null)
+  const [privacyShield, setPrivacyShield] = useState(false)
 
   const initialRoom = useMemo(getInitialRoomFromUrl, [])
+
+  // Strip ?room= from address bar immediately so room code does not linger in browser history
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room')
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, [])
 
   const chatRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
@@ -176,6 +209,11 @@ export default function App() {
   const peerSeqRef = useRef(-1)
   const panicCountRef = useRef(0)
   const panicTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const decoyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const rotatingRef = useRef(false)
+  const dragCounterRef = useRef(0)
+  const atBottomRef = useRef(true)
 
   useEffect(() => { myKeysRef.current = myKeys }, [myKeys])
   useEffect(() => { sharedKeyRef.current = sharedKey }, [sharedKey])
@@ -185,6 +223,7 @@ export default function App() {
   useEffect(() => { peerInfoRef.current = peerInfo }, [peerInfo])
   useEffect(() => { peerOnlineRef.current = peerOnline }, [peerOnline])
   useEffect(() => { soundOnRef.current = soundOn }, [soundOn])
+  useEffect(() => { atBottomRef.current = atBottom }, [atBottom])
 
   const handleChangeTransportMode = useCallback((mode: TransportMode) => {
     setTransportMode(mode)
@@ -261,6 +300,14 @@ export default function App() {
       clearTimeout(peerTypingTimerRef.current)
       peerTypingTimerRef.current = null
     }
+    if (decoyTimerRef.current) {
+      clearTimeout(decoyTimerRef.current)
+      decoyTimerRef.current = null
+    }
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = null
+    }
   }, [stopPing, stopPresenceBeacon])
 
   useEffect(() => {
@@ -290,6 +337,11 @@ export default function App() {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault()
+        setPrivacyShield((v) => !v)
+        return
+      }
       if (e.key === 'Escape') {
         if (showPanic) {
           setShowPanic(false)
@@ -354,7 +406,7 @@ export default function App() {
         const next = prev.map((m) => {
           if (!m.destroyed && m.destructAt && m.destructAt <= now) {
             changed = true
-            return { ...m, destroyed: true }
+            return scrubMessage(m)
           }
           return m
         })
@@ -453,6 +505,11 @@ export default function App() {
     (epoch: number, sk: CryptoKey, myPub: CryptoKey, peerPub: CryptoKey) => {
       const next = new Map(keyHistoryRef.current)
       next.set(epoch, { sharedKey: sk, myECDSAPub: myPub, peerECDSAPub: peerPub })
+      while (next.size > 20) {
+        const oldest = next.keys().next().value
+        if (oldest !== undefined) next.delete(oldest)
+        else break
+      }
       keyHistoryRef.current = next
       setKeyHistory(next)
     },
@@ -564,6 +621,8 @@ export default function App() {
       setPeerOnline(false)
       peerOnlineRef.current = false
       peerSidRef.current = null
+      lastPeerSeenRef.current = 0
+      setPinnedIdx(0)
       addLog('SESSION_INIT', `Đang tham gia phòng ${roomCode} (${transportMode === 'hybrid' ? 'Đa thiết bị WSS + Local' : 'Local'})…`)
 
       const keys = await generateMyKeys()
@@ -608,10 +667,24 @@ export default function App() {
 
               if (data.type === 'PRESENCE') {
                 if (data.agentId === curMe) return
+                if (peerOnlineRef.current && peerSidRef.current && peerSidRef.current !== data.sid) {
+                  addLog(
+                    'PEER_CONFLICT',
+                    `Chặn thiết bị thứ 3 (${data.agentId}) vào cùng phòng khi phiên đang hoạt động`,
+                    'warning',
+                  )
+                  addToast(`🛡️ Đã chặn thiết bị thứ 3 (${data.agentId}) vào cùng mã phòng!`, 'warning')
+                  return
+                }
                 lastPeerSeenRef.current = Date.now()
                 // Reply with our presence so the peer also derives the shared key
                 sendPresence(tr, curKeys, roomCode)
-                await processPeerPresence(data, curKeys, roomCode)
+                try {
+                  await processPeerPresence(data, curKeys, roomCode)
+                } catch (err) {
+                  const errMsg = err instanceof Error ? err.message : String(err)
+                  addLog('HANDSHAKE_FAIL', `Khóa công khai ECDH/ECDSA không hợp lệ: ${errMsg}`, 'error')
+                }
                 return
               }
 
@@ -645,18 +718,23 @@ export default function App() {
                   return
                 }
 
-                if (seenMsgIdsRef.current.size >= MAX_SEEN_IDS) {
-                  const first = seenMsgIdsRef.current.values().next().value
-                  if (first) seenMsgIdsRef.current.delete(first)
-                }
-                seenMsgIdsRef.current.add(data.id)
-                peerSeqRef.current = data.seq
-
                 try {
                   const sigOk = peerPub
                     ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
                     : false
+                  if (!sigOk) {
+                    addLog('SIG_INVALID', `Từ chối gói tin Seq#${data.seq} do chữ ký ECDSA không hợp lệ!`, 'error')
+                    addToast('🚨 Chặn tin nhắn có chữ ký ECDSA không hợp lệ!', 'error')
+                    if (soundOnRef.current) playError()
+                    return
+                  }
                   const plainText = await decryptAES(data.iv, data.ct, sk, data.aad)
+                  if (seenMsgIdsRef.current.size >= MAX_SEEN_IDS) {
+                    const first = seenMsgIdsRef.current.values().next().value
+                    if (first) seenMsgIdsRef.current.delete(first)
+                  }
+                  seenMsgIdsRef.current.add(data.id)
+                  peerSeqRef.current = data.seq
                   const destructAt = data.destructSecs > 0 ? Date.now() + data.destructSecs * 1000 : null
                   const msg: ChatMessage = {
                     id: data.id,
@@ -686,16 +764,17 @@ export default function App() {
                     peerTypingTimerRef.current = null
                   }
                   setMsgs((p) => [...p, msg])
-                  setAtBottom(true)
+                  if (!atBottomRef.current) {
+                    setNewBelow((n) => n + 1)
+                  }
                   tr.send({ type: 'ACK', msgId: data.id, sender: curMe, room: roomCode })
                   if (document.hidden) setUnread((n) => n + 1)
                   if (soundOnRef.current) playMsg()
                   addLog(
                     'DECRYPT_DONE',
-                    `${data.sender} → ${sigOk ? '✓ sig valid' : '✗ sig INVALID'} · Epoch#${data.keyEpoch} · Seq#${data.seq}`,
-                    sigOk ? 'success' : 'error',
+                    `${data.sender} → ✓ sig valid · Epoch#${data.keyEpoch} · Seq#${data.seq}`,
+                    'success',
                   )
-                  if (!sigOk) addToast('⚠️ Chữ ký ECDSA không hợp lệ!', 'error')
                 } catch (err) {
                   const errMsg = err instanceof Error ? err.message : String(err)
                   addLog('DECRYPT_FAIL', `AES-GCM AuthTag/AAD mismatch — nghi ngờ MITM! ${errMsg}`, 'error')
@@ -710,6 +789,12 @@ export default function App() {
                 const sk = epochRec?.sharedKey || sharedKeyRef.current
                 const peerPub = epochRec?.peerECDSAPub || peerECDSAPubRef.current
                 if (!sk || data.sender === curMe) return
+                const expectedAadPrefix = `${roomCode}|${data.sender}|${data.msgId}|`
+                if (!data.aad.startsWith(expectedAadPrefix)) {
+                  addLog('EDIT_FAIL', 'Từ chối bản chỉnh sửa do AAD không khớp tin nhắn!', 'error')
+                  addToast('🚨 Chặn bản chỉnh sửa giả mạo AAD!', 'error')
+                  return
+                }
                 try {
                   const sigOk = peerPub
                     ? await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, peerPub)
@@ -727,6 +812,7 @@ export default function App() {
                         : m,
                     ),
                   )
+                  lastPeerSeenRef.current = Date.now()
                   addLog('MSG_EDIT', `Tin nhắn ${data.msgId.slice(-6)} được sửa bởi ${data.sender}`, 'info')
                 } catch {
                   addLog('EDIT_FAIL', 'Không thể giải mã bản chỉnh sửa (AuthTag lỗi)', 'error')
@@ -767,6 +853,7 @@ export default function App() {
 
               if (data.type === 'REACT') {
                 if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 setMsgs((p) =>
                   p.map((m) =>
                     m.id === data.msgId
@@ -779,18 +866,22 @@ export default function App() {
 
               if (data.type === 'PIN') {
                 if (data.sender === curMe) return
+                lastPeerSeenRef.current = Date.now()
                 setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, pinned: data.pinned } : m)))
                 return
               }
 
               if (data.type === 'DELETE') {
+                if (data.sender !== curMe) lastPeerSeenRef.current = Date.now()
                 setMsgs((p) =>
-                  p.map((m) => (m.id === data.msgId && m.sender === data.sender ? { ...m, destroyed: true } : m)),
+                  p.map((m) => (m.id === data.msgId && m.sender === data.sender ? scrubMessage(m) : m)),
                 )
                 return
               }
 
               if (data.type === 'DISCONNECT') {
+                if (data.agentId === curMe) return
+                if (peerInfoRef.current && data.agentId !== peerInfoRef.current.agentId) return
                 const pa = data.agentId || 'Đối phương'
                 setPeerOnline(false)
                 peerOnlineRef.current = false
@@ -820,46 +911,77 @@ export default function App() {
 
               if (data.type === 'KEY_ROTATE') {
                 if (data.sender === curMe) return
-                const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
-                const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
-                const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
-                keyEpochRef.current = nextEpoch
-                recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
+                if (peerInfoRef.current && data.sender !== peerInfoRef.current.agentId) return
+                if (data.sid === peerSidRef.current || data.keyEpoch <= keyEpochRef.current) return
+                try {
+                  if (peerECDSAPubRef.current) {
+                    if (!data.sig) {
+                      addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa không có chữ ký ECDSA!', 'error')
+                      addToast('🚨 Chặn yêu cầu xoay khóa thiếu chữ ký!', 'error')
+                      if (soundOnRef.current) playError()
+                      return
+                    }
+                    const rotInput = buildKeyRotateInput(
+                      roomCode,
+                      data.sender,
+                      data.ecdhPubHex,
+                      data.ecdsaPubHex,
+                      data.keyEpoch,
+                      data.sid,
+                    )
+                    const rotOk = await verifyECDSA(rotInput, data.sig, peerECDSAPubRef.current)
+                    if (!rotOk) {
+                      addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa do chữ ký ECDSA không hợp lệ!', 'error')
+                      addToast('🚨 Chặn yêu cầu xoay khóa giả mạo!', 'error')
+                      if (soundOnRef.current) playError()
+                      return
+                    }
+                  }
+                  const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
+                  const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
+                  const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
+                  keyEpochRef.current = nextEpoch
+                  recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
 
-                const updPeer: PeerInfo = {
-                  agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
-                  ecdhPubHex: data.ecdhPubHex,
-                  ecdsaPubHex: data.ecdsaPubHex,
-                  fp: data.fp,
-                  sid: data.sid,
+                  const updPeer: PeerInfo = {
+                    agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
+                    ecdhPubHex: data.ecdhPubHex,
+                    ecdsaPubHex: data.ecdsaPubHex,
+                    fp: data.fp,
+                    sid: data.sid,
+                  }
+                  setPeerInfo(updPeer)
+                  peerInfoRef.current = updPeer
+                  setSharedKey(newSk)
+                  sharedKeyRef.current = newSk
+                  setPeerECDSAPub(newPeerPub)
+                  peerECDSAPubRef.current = newPeerPub
+                  peerSidRef.current = data.sid
+                  peerSeqRef.current = -1
+                  lastPeerSeenRef.current = Date.now()
+                  setRotations((r) => r + 1)
+                  setPeerVerified(false)
+                  addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
+                  addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
+                  setMsgs((p) => [
+                    ...p,
+                    {
+                      id: genId(),
+                      sender: 'system',
+                      plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
+                      system: true,
+                      time: new Date(),
+                      reactions: {},
+                      read: true,
+                      delivered: true,
+                      destroyed: false,
+                      edited: false,
+                    },
+                  ])
+                } catch (err) {
+                  const errMsg = err instanceof Error ? err.message : String(err)
+                  addLog('KEY_ROTATE_FAIL', `Lỗi xử lý xoay khóa: ${errMsg}`, 'error')
                 }
-                setPeerInfo(updPeer)
-                peerInfoRef.current = updPeer
-                setSharedKey(newSk)
-                sharedKeyRef.current = newSk
-                setPeerECDSAPub(newPeerPub)
-                peerECDSAPubRef.current = newPeerPub
-                peerSidRef.current = data.sid
-                peerSeqRef.current = -1
-                setRotations((r) => r + 1)
-                setPeerVerified(false)
-                addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
-                addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
-                setMsgs((p) => [
-                  ...p,
-                  {
-                    id: genId(),
-                    sender: 'system',
-                    plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
-                    system: true,
-                    time: new Date(),
-                    reactions: {},
-                    read: true,
-                    delivered: true,
-                    destroyed: false,
-                    edited: false,
-                  },
-                ])
                 return
               }
 
@@ -916,6 +1038,7 @@ export default function App() {
   const handleLeave = useCallback(() => {
     closeChannel()
     peerSidRef.current = null
+    lastPeerSeenRef.current = 0
     seenMsgIdsRef.current.clear()
     mySeqRef.current = 0
     peerSeqRef.current = -1
@@ -931,6 +1054,10 @@ export default function App() {
     setMyKeys(null)
     setPeerInfo(null)
     setSharedKey(null)
+    setMyECDSAPub(null)
+    setPeerECDSAPub(null)
+    peerECDSAPubRef.current = null
+    setLiveEnc(null)
     setPeerOnline(false)
     peerOnlineRef.current = false
     setPeerVerified(false)
@@ -945,14 +1072,21 @@ export default function App() {
     setReplyTo(null)
     setPendingFile(null)
     setVoiceMode(false)
+    setShowSearch(false)
+    setSearch('')
+    setPinnedIdx(0)
+    setNewBelow(0)
+    setHighlightedMsgId(null)
+    setPrivacyShield(false)
   }, [closeChannel])
 
   const rotateKeys = useCallback(async () => {
     const curKeys = myKeysRef.current
     const curRoom = roomRef.current
     const curMe = meRef.current
-    if (!curKeys || !curRoom || !curMe) return
-
+    if (!curKeys || !curRoom || !curMe || rotatingRef.current) return
+    rotatingRef.current = true
+    try {
     addLog('KEY_ROTATION', 'Đang tạo cặp khóa ECDH/ECDSA mới (PFS)…', 'warning')
     const newKeys = await generateMyKeys()
     newKeys.agentId = curKeys.agentId
@@ -979,6 +1113,11 @@ export default function App() {
     addLog('KEY_ROTATION', `Hoàn tất Epoch #${nextEpoch} · SID: ${newKeys.sid} · FP: ${newKeys.fp}`, 'success')
     addToast(`🔄 Đã xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
 
+    const rotSig = await signECDSA(
+      buildKeyRotateInput(curRoom, curMe, newKeys.ecdhPubHex, newKeys.ecdsaPubHex, nextEpoch, newKeys.sid),
+      curKeys.ecdsa.privateKey,
+    )
+
     transportRef.current?.send({
       type: 'KEY_ROTATE',
       sender: curMe,
@@ -988,6 +1127,7 @@ export default function App() {
       fp: newKeys.fp,
       sid: newKeys.sid,
       keyEpoch: nextEpoch,
+      sig: rotSig,
       room: curRoom,
     })
 
@@ -1006,6 +1146,9 @@ export default function App() {
         edited: false,
       },
     ])
+    } finally {
+      rotatingRef.current = false
+    }
   }, [addLog, addToast, recordKeyEpoch])
 
   // Auto-rotation interval (deterministic leader election prevents simultaneous ECDH key divergence)
@@ -1040,7 +1183,9 @@ export default function App() {
   const handleScroll = useCallback(() => {
     if (!chatRef.current) return
     const { scrollTop, scrollHeight, clientHeight } = chatRef.current
-    setAtBottom(scrollHeight - scrollTop - clientHeight < 60)
+    const isBottom = scrollHeight - scrollTop - clientHeight < 60
+    setAtBottom(isBottom)
+    if (isBottom) setNewBelow(0)
   }, [])
 
   useEffect(() => {
@@ -1052,9 +1197,38 @@ export default function App() {
   const loadFileToPending = useCallback(
     (file: File) => {
       const isImg = file.type.startsWith('image/')
-      const maxSize = isImg ? 3 * 1024 * 1024 : 5 * 1024 * 1024
-      if (file.size > maxSize) {
-        addToast(`⚠️ Tệp quá lớn (tối đa ${isImg ? '3MB' : '5MB'})`, 'warning')
+      if (isImg) {
+        if (file.size > 15 * 1024 * 1024) {
+          addToast('⚠️ Ảnh quá lớn (tối đa 15MB trước khi nén)', 'warning')
+          return
+        }
+        void compressImageFile(file)
+          .then(({ data, size, type, compressed }) => {
+            if (size > 3 * 1024 * 1024) {
+              addToast('⚠️ Ảnh vẫn vượt quá 3MB sau khi nén', 'warning')
+              return
+            }
+            setPendingFile({
+              data,
+              name: file.name || 'image.jpg',
+              type,
+              size,
+              isFile: false,
+            })
+            addToast(
+              compressed
+                ? `🗜 Đã tự động nén ảnh (${fmtBytes(size)}) — nhấn Gửi`
+                : `📎 ${file.name || 'Hình ảnh'} đã sẵn sàng — nhấn Gửi`,
+              'info',
+            )
+          })
+          .catch(() => {
+            addToast('⚠️ Không thể đọc hoặc nén hình ảnh', 'error')
+          })
+        return
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        addToast('⚠️ Tệp quá lớn (tối đa 5MB)', 'warning')
         return
       }
       const reader = new FileReader()
@@ -1065,10 +1239,13 @@ export default function App() {
             name: file.name,
             type: file.type,
             size: file.size,
-            isFile: !isImg,
+            isFile: true,
           })
           addToast(`📎 ${file.name} đã sẵn sàng — nhấn Gửi`, 'info')
         }
+      }
+      reader.onerror = () => {
+        addToast('⚠️ Không thể đọc tệp đã chọn', 'error')
       }
       reader.readAsDataURL(file)
     },
@@ -1250,7 +1427,9 @@ export default function App() {
       }
       setMsgs((p) => [...p, msg])
       setAtBottom(true)
-      setTimeout(() => {
+      if (decoyTimerRef.current) clearTimeout(decoyTimerRef.current)
+      decoyTimerRef.current = setTimeout(() => {
+        decoyTimerRef.current = null
         const replyText = DECOY_REPLIES[Math.floor(Math.random() * DECOY_REPLIES.length)]
         setMsgs((p) => [
           ...p,
@@ -1279,33 +1458,39 @@ export default function App() {
     if (editingMsg) {
       const text = editText.trim()
       if (!text) return
-      const aad = buildAAD(curRoom, me, editingMsg.id, editingMsg.seq ?? 0)
-      const { iv, ct, bytes } = await encryptAES(text, sharedKey, aad)
-      const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
-      const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
-      setMsgs((p) =>
-        p.map((m) =>
-          m.id === editingMsg.id ? { ...m, plainText: text, sigOk, edited: true, iv, ct, sig, aad, keyEpoch: epoch } : m,
-        ),
-      )
-      if (tr) {
-        tr.send({
-          type: 'EDIT',
-          msgId: editingMsg.id,
-          sender: me,
-          iv,
-          ct,
-          sig,
-          aad,
-          keyEpoch: epoch,
-          room: curRoom,
-        })
-        tr.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
+      try {
+        const aad = buildAAD(curRoom, me, editingMsg.id, editingMsg.seq ?? 0)
+        const { iv, ct, bytes } = await encryptAES(text, sharedKey, aad)
+        const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
+        const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
+        setMsgs((p) =>
+          p.map((m) =>
+            m.id === editingMsg.id ? { ...m, plainText: text, sigOk, edited: true, iv, ct, sig, aad, keyEpoch: epoch } : m,
+          ),
+        )
+        if (tr) {
+          tr.send({
+            type: 'EDIT',
+            msgId: editingMsg.id,
+            sender: me,
+            iv,
+            ct,
+            sig,
+            aad,
+            keyEpoch: epoch,
+            room: curRoom,
+          })
+          tr.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
+        }
+        setEditingMsg(null)
+        setEditText('')
+        addToast('✏️ Tin nhắn đã được cập nhật', 'info')
+        addLog('MSG_EDIT', `Sửa tin ${editingMsg.id.slice(-6)} · ${bytes}B`, 'info')
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        addLog('EDIT_FAIL', `Lỗi mã hóa bản chỉnh sửa: ${errMsg}`, 'error')
+        addToast('⚠️ Không thể cập nhật tin nhắn', 'error')
       }
-      setEditingMsg(null)
-      setEditText('')
-      addToast('✏️ Tin nhắn đã được cập nhật', 'info')
-      addLog('MSG_EDIT', `Sửa tin ${editingMsg.id.slice(-6)} · ${bytes}B`, 'info')
       return
     }
 
@@ -1468,7 +1653,7 @@ export default function App() {
     (id: string) => {
       const curMe = meRef.current
       if (!curMe) return
-      setMsgs((p) => p.map((m) => (m.id === id ? { ...m, destroyed: true } : m)))
+      setMsgs((p) => p.map((m) => (m.id === id ? scrubMessage(m) : m)))
       addLog('MSG_DELETE', `Tin nhắn bị xóa bởi ${curMe}`, 'warning')
       if (transportRef.current && roomRef.current) {
         transportRef.current.send({ type: 'DELETE', msgId: id, sender: curMe, room: roomRef.current })
@@ -1479,7 +1664,7 @@ export default function App() {
 
   const destroyMsg = useCallback(
     (id: string) => {
-      setMsgs((p) => p.map((m) => (m.id === id ? { ...m, destroyed: true } : m)))
+      setMsgs((p) => p.map((m) => (m.id === id ? scrubMessage(m) : m)))
       addLog('AUTODESTRUCT', 'Tin nhắn đã tự hủy ✓', 'warning')
     },
     [addLog],
@@ -1508,7 +1693,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.3',
+        version: 'SecureChat-2.6',
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
@@ -1547,6 +1732,7 @@ export default function App() {
         addToast('Không thể chỉnh sửa tin nhắn media', 'warning')
         return
       }
+      setVoiceMode(false)
       setEditingMsg(msg)
       setEditText(msg.plainText)
       inputRef.current?.focus()
@@ -1557,6 +1743,7 @@ export default function App() {
   const handleDrop = useCallback(
     (e: DragEvent<HTMLDivElement>) => {
       e.preventDefault()
+      dragCounterRef.current = 0
       setDragActive(false)
       if (!peerOnline && !decoyMode) return
       const file = e.dataTransfer.files?.[0]
@@ -1565,16 +1752,48 @@ export default function App() {
     [peerOnline, decoyMode, loadFileToPending],
   )
 
+  const jumpToMessage = useCallback((msgId: string) => {
+    const el = chatRef.current?.querySelector(`[data-msg-id="${CSS.escape(msgId)}"]`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setHighlightedMsgId(msgId)
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedMsgId(null)
+        highlightTimerRef.current = null
+      }, 1800)
+    }
+  }, [])
+
   const visible = useMemo(() => {
     let v = msgs.filter((m) => !m.destroyed)
     if (search.trim()) {
       const q = search.toLowerCase()
-      v = v.filter((m) => m.system || m.plainText.toLowerCase().includes(q))
+      v = v.filter((m) => m.system || summarizeMessageText(m.plainText, 4000).toLowerCase().includes(q))
     }
     return v
   }, [msgs, search])
 
+  const copyInviteLink = useCallback(() => {
+    if (!room) return
+    const url = new URL(window.location.href)
+    url.searchParams.set('room', room)
+    void copyText(url.toString())
+    addToast(`🔗 Đã sao chép link mời phòng ${room}`, 'success')
+  }, [room, addToast])
+
+  const triggerRehandshake = useCallback(() => {
+    const tr = transportRef.current
+    const curKeys = myKeysRef.current
+    const curRoom = roomRef.current
+    if (!tr || !curKeys || !curRoom) return
+    sendPresence(tr, curKeys, curRoom)
+    startPresenceBeacon(tr, curRoom)
+    addToast('📡 Đã gửi lại tín hiệu bắt tay ECDH…', 'info')
+  }, [sendPresence, startPresenceBeacon, addToast])
+
   const pinnedMsgs = useMemo(() => msgs.filter((m) => !m.destroyed && m.pinned), [msgs])
+  const activePinned = pinnedMsgs.length > 0 ? pinnedMsgs[pinnedIdx % pinnedMsgs.length] : null
 
   const stats = useMemo(
     () => ({
@@ -1628,6 +1847,34 @@ export default function App() {
     >
       <ToastContainer toasts={toasts} />
 
+      {privacyShield && (
+        <div
+          onClick={() => setPrivacyShield(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9500,
+            background: 'rgba(18,18,16,0.92)',
+            backdropFilter: 'blur(22px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 12,
+            color: '#F0EFE9',
+            cursor: 'pointer',
+            textAlign: 'center',
+            padding: 24,
+          }}
+        >
+          <div style={{ fontSize: 42 }}>🙈</div>
+          <div style={{ fontSize: 16, fontWeight: 700 }}>Màn hình đang được che bảo mật</div>
+          <div style={{ fontSize: 11.5, color: '#A5A39C', maxWidth: 320, lineHeight: 1.6 }}>
+            Kênh mã hóa E2E vẫn đang kết nối ngầm. Nhấn bất kỳ đâu hoặc bấm <strong>Alt + H</strong> để tiếp tục.
+          </div>
+        </div>
+      )}
+
       {showPanic && (
         <PanicOverlay
           onConfirm={executePanic}
@@ -1675,11 +1922,21 @@ export default function App() {
       <input ref={fileInputRef} type="file" accept="*/*" onChange={handleFilePick} style={{ display: 'none' }} />
 
       <div
+        onDragEnter={(e) => {
+          e.preventDefault()
+          if (phase === 'ready' && (peerOnline || decoyMode)) {
+            dragCounterRef.current++
+            setDragActive(true)
+          }
+        }}
         onDragOver={(e) => {
           e.preventDefault()
-          if (phase === 'ready' && (peerOnline || decoyMode)) setDragActive(true)
         }}
-        onDragLeave={() => setDragActive(false)}
+        onDragLeave={(e) => {
+          e.preventDefault()
+          dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+          if (dragCounterRef.current === 0) setDragActive(false)
+        }}
         onDrop={handleDrop}
         style={{
           position: 'relative',
@@ -1763,6 +2020,7 @@ export default function App() {
                 background: 'var(--sc-bg2)',
                 flexShrink: 0,
                 gap: 8,
+                flexWrap: 'wrap',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -1901,9 +2159,27 @@ export default function App() {
                     />
                   </button>
                 )}
+                {!decoyMode && room && (
+                  <button
+                    onClick={copyInviteLink}
+                    title="Sao chép link mời vào phòng"
+                    aria-label="Sao chép link mời vào phòng"
+                    style={{
+                      border: '0.5px solid var(--sc-border1)',
+                      borderRadius: 20,
+                      padding: '4px 8px',
+                      background: 'var(--sc-bg1)',
+                      cursor: 'pointer',
+                      fontSize: 12,
+                    }}
+                  >
+                    🔗
+                  </button>
+                )}
                 <button
                   onClick={toggleDark}
                   title={darkMode ? 'Chế độ sáng' : 'Chế độ tối'}
+                  aria-label={darkMode ? 'Chế độ sáng' : 'Chế độ tối'}
                   style={{
                     border: '0.5px solid var(--sc-border1)',
                     borderRadius: 20,
@@ -1918,6 +2194,7 @@ export default function App() {
                 <button
                   onClick={toggleSound}
                   title={soundOn ? 'Tắt âm báo' : 'Bật âm báo'}
+                  aria-label={soundOn ? 'Tắt âm báo' : 'Bật âm báo'}
                   style={{
                     border: '0.5px solid var(--sc-border1)',
                     borderRadius: 20,
@@ -1930,11 +2207,27 @@ export default function App() {
                   {soundOn ? '🔊' : '🔇'}
                 </button>
                 <button
+                  onClick={() => setPrivacyShield(true)}
+                  title="Che màn hình nhanh (Alt+H)"
+                  aria-label="Che màn hình nhanh"
+                  style={{
+                    border: '0.5px solid var(--sc-border1)',
+                    borderRadius: 20,
+                    padding: '4px 8px',
+                    background: 'var(--sc-bg1)',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                  }}
+                >
+                  🙈
+                </button>
+                <button
                   onClick={() => {
                     if (soundOnRef.current) playPanic()
                     setShowPanic(true)
                   }}
                   title="Panic Mode — tự hủy khẩn cấp (hoặc Esc × 3)"
+                  aria-label="Panic Mode — tự hủy khẩn cấp"
                   style={{
                     border: '0.5px solid #F09595',
                     borderRadius: 20,
@@ -1949,6 +2242,7 @@ export default function App() {
                 <button
                   onClick={handleLeave}
                   title="Rời kênh"
+                  aria-label="Rời kênh"
                   style={{
                     border: '0.5px solid var(--sc-border1)',
                     borderRadius: 20,
@@ -1985,8 +2279,10 @@ export default function App() {
             {/* CHAT TAB */}
             {tab === 'chat' && (
               <>
-                {pinnedMsgs.length > 0 && (
+                {activePinned && (
                   <div
+                    onClick={() => jumpToMessage(activePinned.id)}
+                    title="Nhấn để cuộn tới tin nhắn đã ghim"
                     style={{
                       padding: '5px 12px',
                       background: 'var(--sc-bg2)',
@@ -1997,14 +2293,40 @@ export default function App() {
                       fontSize: 10.5,
                       color: 'var(--sc-text2)',
                       flexShrink: 0,
+                      cursor: 'pointer',
                     }}
                   >
-                    <span style={{ color: '#1D9E75', fontWeight: 700 }}>📌 Ghim ({pinnedMsgs.length}):</span>
-                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {summarizeMessageText(pinnedMsgs[pinnedMsgs.length - 1].plainText, 90)}
+                    <span style={{ color: '#1D9E75', fontWeight: 700, flexShrink: 0 }}>
+                      📌 Ghim {pinnedMsgs.length > 1 ? `(${(pinnedIdx % pinnedMsgs.length) + 1}/${pinnedMsgs.length})` : ''}:
                     </span>
+                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {summarizeMessageText(activePinned.plainText, 90)}
+                    </span>
+                    {pinnedMsgs.length > 1 && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setPinnedIdx((idx) => (idx + 1) % pinnedMsgs.length)
+                        }}
+                        title="Xem tin nhắn ghim tiếp theo"
+                        style={{
+                          border: '0.5px solid var(--sc-border1)',
+                          borderRadius: 4,
+                          background: 'var(--sc-bg1)',
+                          color: 'var(--sc-text2)',
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Tiếp ›
+                      </button>
+                    )}
                     <button
-                      onClick={() => togglePin(pinnedMsgs[pinnedMsgs.length - 1].id)}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        togglePin(activePinned.id)
+                      }}
                       style={{
                         border: 'none',
                         background: 'none',
@@ -2101,7 +2423,9 @@ export default function App() {
                         onPin={togglePin}
                         onZoomImage={(src, name) => setLightboxImg({ src, name })}
                         onCopyToast={() => addToast('📋 Đã sao chép tin nhắn', 'info')}
+                        onJumpToMessage={jumpToMessage}
                         isGrouped={isGrouped}
+                        highlighted={highlightedMsgId === msg.id}
                         onRead={msg.sender !== me ? handleReadMsg : null}
                       />
                     )
@@ -2118,29 +2442,67 @@ export default function App() {
                         chatRef.current.scrollTop = chatRef.current.scrollHeight
                       }
                       setAtBottom(true)
+                      setNewBelow(0)
                     }}
                     title="Cuộn xuống cuối"
+                    aria-label="Cuộn xuống cuối"
                     style={{
                       position: 'absolute',
                       bottom: 162,
                       right: 18,
-                      width: 34,
+                      minWidth: 34,
                       height: 34,
-                      borderRadius: '50%',
-                      border: '0.5px solid var(--sc-border1)',
-                      background: 'var(--sc-bg2)',
-                      color: 'var(--sc-text1)',
+                      padding: newBelow > 0 ? '0 10px' : 0,
+                      borderRadius: 17,
+                      border: `0.5px solid ${newBelow > 0 ? '#5DCAA5' : 'var(--sc-border1)'}`,
+                      background: newBelow > 0 ? '#1D9E75' : 'var(--sc-bg2)',
+                      color: newBelow > 0 ? 'white' : 'var(--sc-text1)',
                       cursor: 'pointer',
-                      fontSize: 16,
+                      fontSize: newBelow > 0 ? 12 : 16,
+                      fontWeight: 700,
                       boxShadow: '0 2px 10px var(--sc-shadow)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
+                      gap: 4,
                       zIndex: 15,
                     }}
                   >
-                    ↓
+                    ↓{newBelow > 0 ? ` ${newBelow}` : ''}
                   </button>
+                )}
+
+                {!peerOnline && !decoyMode && (
+                  <div
+                    style={{
+                      padding: '6px 12px',
+                      background: '#FAEEDA',
+                      borderTop: '0.5px solid #EF9F27',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      fontSize: 10.5,
+                      color: '#854F0B',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span style={{ flex: 1 }}>📡 Đối phương đang ngoại tuyến — đang tự động chờ kết nối lại…</span>
+                    <button
+                      onClick={triggerRehandshake}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: 6,
+                        border: '0.5px solid #EF9F27',
+                        background: 'white',
+                        color: '#854F0B',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      🔄 Gửi lại bắt tay
+                    </button>
+                  </div>
                 )}
 
                 {/* INPUT AREA */}
@@ -2703,7 +3065,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.3 · Multi-Device E2E
+                SecureChat v2.6 · Multi-Device E2E
               </span>
             </div>
           </>
