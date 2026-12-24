@@ -21,6 +21,7 @@ body,
 body {
   background: #141412;
   overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 button,

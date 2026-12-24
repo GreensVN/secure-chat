@@ -145,6 +145,15 @@ export const buildAAD = (room: string, sender: string, id: string, seq: number):
 export const buildSignatureInput = (iv: string, ct: string, aad: string): string =>
   `${aad}|${iv}|${ct}`
 
+export const buildKeyRotateInput = (
+  room: string,
+  sender: string,
+  ecdhPubHex: string,
+  ecdsaPubHex: string,
+  keyEpoch: number,
+  sid: string,
+): string => `KEY_ROTATE|${room}|${sender}|${keyEpoch}|${sid}|${ecdhPubHex}|${ecdsaPubHex}`
+
 export const encryptAES = async (
   text: string,
   key: CryptoKey,

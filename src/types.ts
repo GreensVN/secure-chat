@@ -220,6 +220,7 @@ export type BroadcastPacket =
       fp: string
       sid: string
       keyEpoch: number
+      sig?: string
       room: string
     }
   | {
