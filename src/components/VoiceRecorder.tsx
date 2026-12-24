@@ -15,6 +15,8 @@ interface VoiceRecorderProps {
   onError?: (msg: string) => void
 }
 
+const MAX_VOICE_SECS = 180
+
 const pickAudioMime = (): string | undefined => {
   if (typeof MediaRecorder === 'undefined') return undefined
   const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
@@ -25,6 +27,7 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
   const [state, setState] = useState<'idle' | 'recording' | 'preview'>('idle')
   const [duration, setDur] = useState(0)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
 
   const mrRef = useRef<MediaRecorder | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -107,7 +110,21 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
       mrRef.current = mr
       setState('recording')
       setDur(0)
-      timerRef.current = setInterval(() => setDur((d) => d + 1), 1000)
+      timerRef.current = setInterval(() => {
+        setDur((d) => {
+          const next = d + 1
+          if (next >= MAX_VOICE_SECS) {
+            if (timerRef.current) {
+              clearInterval(timerRef.current)
+              timerRef.current = null
+            }
+            if (mrRef.current && mrRef.current.state !== 'inactive') {
+              mrRef.current.stop()
+            }
+          }
+          return next
+        })
+      }, 1000)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       onError?.(`Không thể truy cập microphone: ${msg}`)
@@ -139,13 +156,15 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
 
   const send = () => {
     const blob = blobRef.current
-    if (!blob) return
+    if (!blob || sending) return
     if (blob.size > 4 * 1024 * 1024) {
       onError?.('Tin nhắn thoại vượt quá giới hạn 4MB')
       return
     }
+    setSending(true)
     const reader = new FileReader()
     reader.onload = (ev) => {
+      setSending(false)
       if (typeof ev.target?.result === 'string') {
         onSend({
           type: 'voice',
@@ -155,6 +174,10 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
         })
         cleanup()
       }
+    }
+    reader.onerror = () => {
+      setSending(false)
+      onError?.('Không thể đọc dữ liệu ghi âm')
     }
     reader.readAsDataURL(blob)
   }
@@ -316,18 +339,19 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
       </span>
       <button
         onClick={send}
+        disabled={sending}
         style={{
           padding: '5px 11px',
           borderRadius: 6,
           border: 'none',
-          background: 'linear-gradient(135deg,#1D9E75,#0A7055)',
-          color: 'white',
+          background: sending ? 'var(--sc-bg3)' : 'linear-gradient(135deg,#1D9E75,#0A7055)',
+          color: sending ? 'var(--sc-text3)' : 'white',
           fontSize: 10,
           fontWeight: 600,
-          cursor: 'pointer',
+          cursor: sending ? 'not-allowed' : 'pointer',
         }}
       >
-        🔒 Gửi
+        {sending ? '⏳ Đang gửi…' : '🔒 Gửi'}
       </button>
       <button
         onClick={cancelRec}

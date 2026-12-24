@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { isSafeUrl } from '../utils'
+import { copyText, isSafeUrl } from '../utils'
 
 const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
   const re =
@@ -62,10 +62,13 @@ const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
         </a>,
       )
     } else if (m[8] && isSafeUrl(m[8])) {
+      const trailMatch = m[8].match(/([.,!?;:)\]]+)$/)
+      const cleanUrl = trailMatch ? m[8].slice(0, -trailMatch[1].length) : m[8]
+      const trailing = trailMatch ? trailMatch[1] : ''
       parts.push(
         <a
           key={`${key}-u${i++}`}
-          href={m[8]}
+          href={cleanUrl}
           target="_blank"
           rel="noopener noreferrer"
           style={{
@@ -75,9 +78,12 @@ const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          {m[8]}
+          {cleanUrl}
         </a>,
       )
+      if (trailing) {
+        parts.push(<span key={`${key}-ut${i++}`}>{trailing}</span>)
+      }
     }
     last = m.index + m[0].length
   }
@@ -92,7 +98,7 @@ function CodeBlock({ lang, code, sent }: { lang: string; code: string; sent: boo
   const [copied, setCopied] = useState(false)
   const copy = (e: React.MouseEvent) => {
     e.stopPropagation()
-    navigator.clipboard?.writeText(code).catch(() => undefined)
+    void copyText(code)
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
   }

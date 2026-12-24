@@ -20,7 +20,8 @@ export const DEFAULT_BROKERS: BrokerEndpoint[] = [
 const CHUNK_SIZE = 32 * 1024 // 32 KB per chunk to stay well within public MQTT limits
 const CHUNK_TTL_MS = 120_000
 const MAX_DEDUP_IDS = 1500
-const MAX_PENDING_QUEUE = 100
+const MAX_PENDING_QUEUE = 1200
+const MAX_CHUNK_BUFFERS = 32
 const CONNECT_TIMEOUT_MS = 6500
 const KEEPALIVE_SEC = 30
 const PING_INTERVAL_MS = 20_000
@@ -206,7 +207,9 @@ export class SecureTransport {
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
   private chunkSweepTimer: ReturnType<typeof setInterval> | null = null
+  private chunkSendTimers = new Set<ReturnType<typeof setTimeout>>()
   private onlineHandler: (() => void) | null = null
+  private offlineHandler: (() => void) | null = null
 
   private seenPids = new Set<string>()
   private chunkBuffers = new Map<string, ChunkBuffer>()
@@ -275,6 +278,17 @@ export class SecureTransport {
       }
     }
     window.addEventListener('online', this.onlineHandler)
+    this.offlineHandler = () => {
+      if (this.closed) return
+      this.relayConnected = false
+      const broker = this.brokers[this.brokerIdx % this.brokers.length]
+      this.callbacks.onStatus({
+        state: 'reconnecting',
+        brokerName: broker.name,
+        detail: 'Mất kết nối mạng — đang chờ có mạng trở lại…',
+      })
+    }
+    window.addEventListener('offline', this.offlineHandler)
 
     // 2. Connect to Public WSS MQTT Relay for cross-device internet communication
     this.connectNextBroker()
@@ -367,12 +381,23 @@ export class SecureTransport {
 
     while (this.rxBuf.length >= 2) {
       const varInt = decodeVarInt(this.rxBuf, 1)
-      if (!varInt) return
+      if (!varInt) {
+        // Malformed 4-byte continuation VarInt — drop connection and failover
+        if (this.rxBuf.length >= 5) {
+          this.rxBuf = new Uint8Array(0)
+          try {
+            this.ws?.close()
+          } catch {
+            // Ignore
+          }
+        }
+        return
+      }
       const totalLen = 1 + varInt.bytesRead + varInt.value
       if (this.rxBuf.length < totalLen) return
 
       const packet = this.rxBuf.subarray(0, totalLen)
-      this.rxBuf = this.rxBuf.subarray(totalLen)
+      this.rxBuf = this.rxBuf.length === totalLen ? new Uint8Array(0) : this.rxBuf.subarray(totalLen)
       this.handleMqttPacket(packet)
     }
   }
@@ -469,6 +494,10 @@ export class SecureTransport {
       if (msg._n <= 0 || msg._n > 1000 || msg._i < 0 || msg._i >= msg._n) return
       let buf = this.chunkBuffers.get(msg._cid)
       if (!buf) {
+        if (this.chunkBuffers.size >= MAX_CHUNK_BUFFERS) {
+          const oldestCid = this.chunkBuffers.keys().next().value
+          if (oldestCid) this.chunkBuffers.delete(oldestCid)
+        }
         buf = { chunks: new Array<string | null>(msg._n).fill(null), received: 0, createdAt: Date.now() }
         this.chunkBuffers.set(msg._cid, buf)
       }
@@ -514,7 +543,13 @@ export class SecureTransport {
       }
       return
     }
-    this.ws.send(buildPublishPacket(this.topic, payloadStr))
+    try {
+      this.ws.send(buildPublishPacket(this.topic, payloadStr))
+    } catch {
+      if (this.pendingQueue.length < MAX_PENDING_QUEUE) {
+        this.pendingQueue.push(payloadStr)
+      }
+    }
   }
 
   send(packet: BroadcastPacket): void {
@@ -557,9 +592,11 @@ export class SecureTransport {
       if (i === 0) {
         this.publishRawString(chunkStr)
       } else {
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          this.chunkSendTimers.delete(timer)
           if (!this.closed) this.publishRawString(chunkStr)
         }, i * 10)
+        this.chunkSendTimers.add(timer)
       }
     }
   }
@@ -607,10 +644,16 @@ export class SecureTransport {
       window.removeEventListener('online', this.onlineHandler)
       this.onlineHandler = null
     }
+    if (this.offlineHandler) {
+      window.removeEventListener('offline', this.offlineHandler)
+      this.offlineHandler = null
+    }
     if (this.chunkSweepTimer) {
       clearInterval(this.chunkSweepTimer)
       this.chunkSweepTimer = null
     }
+    this.chunkSendTimers.forEach((t) => clearTimeout(t))
+    this.chunkSendTimers.clear()
     if (this.bc) {
       try {
         this.bc.close()

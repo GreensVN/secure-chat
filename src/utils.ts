@@ -223,9 +223,59 @@ export const summarizeMessageText = (plainText: string, maxLen = 100): string =>
 export const fmtBytes = (b: number): string =>
   b < 1024 ? `${b}B` : b < 1048576 ? `${(b / 1024).toFixed(1)}KB` : `${(b / 1048576).toFixed(1)}MB`
 
-export const fmtDur = (s: number): string =>
-  s < 60 ? `${s}s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+export const fmtDur = (s: number): string => {
+  const sec = Math.max(0, Math.floor(Number.isFinite(s) ? s : 0))
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
+}
 
+export const compressImageFile = (
+  file: File,
+  maxDim = 1600,
+  targetBytes = 2.5 * 1024 * 1024,
+): Promise<{ data: string; size: number; type: string; compressed: boolean }> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh'))
+    reader.onload = (ev) => {
+      const rawData = typeof ev.target?.result === 'string' ? ev.target.result : ''
+      if (!rawData) {
+        reject(new Error('Dữ liệu hình ảnh trống'))
+        return
+      }
+      if (file.size <= targetBytes || file.type === 'image/gif') {
+        resolve({ data: rawData, size: file.size, type: file.type, compressed: false })
+        return
+      }
+      const img = new Image()
+      img.onerror = () => reject(new Error('Không thể giải mã hình ảnh để nén'))
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1))
+        const w = Math.max(1, Math.round(img.width * scale))
+        const h = Math.max(1, Math.round(img.height * scale))
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve({ data: rawData, size: file.size, type: file.type, compressed: false })
+          return
+        }
+        ctx.drawImage(img, 0, 0, w, h)
+        let quality = 0.84
+        let out = canvas.toDataURL('image/jpeg', quality)
+        while (out.length * 0.75 > targetBytes && quality > 0.45) {
+          quality -= 0.12
+          out = canvas.toDataURL('image/jpeg', quality)
+        }
+        const approxBytes = Math.round((out.length - out.indexOf(',') - 1) * 0.75)
+        resolve({ data: out, size: approxBytes, type: 'image/jpeg', compressed: true })
+      }
+      img.src = rawData
+    }
+    reader.readAsDataURL(file)
+  })
+
+// ── Lazy global clock (only runs while subscribers exist) ──
 const clockSubs = new Set<() => void>()
 let clockInterval: ReturnType<typeof setInterval> | null = null
 
@@ -247,6 +297,7 @@ export const useGlobalClock = (): void => {
   }, [])
 }
 
+// ── Web Audio singleton (avoids leaking AudioContext instances) ──
 let sharedAudioCtx: AudioContext | null = null
 
 const getAudioCtx = (): AudioContext | null => {
@@ -318,5 +369,31 @@ export const safeStorageRemove = (key: string, session = false): void => {
     ;(session ? sessionStorage : localStorage).removeItem(key)
   } catch {
     // Ignore storage restrictions
+  }
+}
+
+export const copyText = async (text: string): Promise<boolean> => {
+  if (!text) return false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.setAttribute('readonly', '')
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
   }
 }

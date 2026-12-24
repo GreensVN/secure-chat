@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ChatMessage, KeyBundle, KeyEpochRecord, PeerInfo, SafetyNumberInfo } from '../types'
 import { buildSignatureInput, computeSafetyNumber, verifyECDSA } from '../crypto'
-import { isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyText, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
 import { Avatar } from './SharedUI'
 
 interface FingerprintModalProps {
@@ -23,6 +23,13 @@ export function FingerprintModal({
 }: FingerprintModalProps) {
   const [sas, setSas] = useState<SafetyNumberInfo | null>(null)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!myKeys || !peerInfo || !room) return
@@ -39,9 +46,10 @@ export function FingerprintModal({
     const text = sas
       ? `Safety Number: ${sas.numericCode.replace('\n', ' ')} (${sas.emojis.join(' ')})`
       : myKeys?.fp || ''
-    navigator.clipboard?.writeText(text).catch(() => undefined)
+    void copyText(text)
     setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => setCopied(false), 1800)
   }
 
   return (
@@ -408,25 +416,23 @@ export function CryptoModal({
         ))}
         <button
           onClick={() => {
-            navigator.clipboard
-              ?.writeText(
-                JSON.stringify(
-                  {
-                    sender: msg.sender,
-                    aad: msg.aad,
-                    iv: msg.iv,
-                    ct: msg.ct,
-                    sig: msg.sig,
-                    seq: msg.seq,
-                    keyEpoch: msg.keyEpoch,
-                    sigValid: verifyState === 'valid',
-                    bytes: msg.ct ? msg.ct.length / 2 : 0,
-                  },
-                  null,
-                  2,
-                ),
-              )
-              .catch(() => undefined)
+            void copyText(
+              JSON.stringify(
+                {
+                  sender: msg.sender,
+                  aad: msg.aad,
+                  iv: msg.iv,
+                  ct: msg.ct,
+                  sig: msg.sig,
+                  seq: msg.seq,
+                  keyEpoch: msg.keyEpoch,
+                  sigValid: verifyState === 'valid',
+                  bytes: msg.ct ? msg.ct.length / 2 : 0,
+                },
+                null,
+                2,
+              ),
+            )
             onClose()
           }}
           style={{
