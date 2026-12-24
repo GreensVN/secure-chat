@@ -56,7 +56,6 @@ import {
   playError,
   playMsg,
   playPanic,
-  QUICK_MSGS,
   safeStorageGet,
   safeStorageSet,
   summarizeMessageText,
@@ -1693,7 +1692,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.6',
+        version: 'SecureChat-2.7',
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
@@ -1803,20 +1802,6 @@ export default function App() {
     [msgs, me],
   )
 
-  const tabStyle = (active: boolean): CSSProperties => ({
-    flex: 1,
-    padding: '8px 6px',
-    fontSize: 11,
-    fontWeight: active ? 700 : 500,
-    border: 'none',
-    background: 'none',
-    cursor: 'pointer',
-    transition: 'all 0.15s',
-    borderBottom: active ? '2px solid #1D9E75' : '2px solid transparent',
-    color: active ? '#1D9E75' : 'var(--sc-text2)',
-    whiteSpace: 'nowrap',
-  })
-
   const TABS: Array<[TabId, string]> = [
     ['chat', '💬 Chat'],
     ['encrypt', '🔐 Mã hóa'],
@@ -1841,7 +1826,7 @@ export default function App() {
         alignItems: 'center',
         justifyContent: 'center',
         padding: 'clamp(0px, 1.5vw, 14px)',
-        background: darkMode ? '#11110F' : '#EAE9E3',
+        background: darkMode ? '#090C10' : '#E2E8F0',
         ...themeVars,
       }}
     >
@@ -1948,7 +1933,7 @@ export default function App() {
           maxHeight: 860,
           background: 'var(--sc-bg1)',
           border: '0.5px solid var(--sc-border1)',
-          borderRadius: 'clamp(0px, 1.5vw, 14px)',
+          borderRadius: 'clamp(0px, 1.5vw, 18px)',
           overflow: 'hidden',
           fontFamily: 'var(--font-sans)',
           boxShadow: '0 12px 40px var(--sc-shadow)',
@@ -2161,97 +2146,55 @@ export default function App() {
                 )}
                 {!decoyMode && room && (
                   <button
+                    className="sc-icon-btn"
                     onClick={copyInviteLink}
                     title="Sao chép link mời vào phòng"
                     aria-label="Sao chép link mời vào phòng"
-                    style={{
-                      border: '0.5px solid var(--sc-border1)',
-                      borderRadius: 20,
-                      padding: '4px 8px',
-                      background: 'var(--sc-bg1)',
-                      cursor: 'pointer',
-                      fontSize: 12,
-                    }}
                   >
                     🔗
                   </button>
                 )}
                 <button
+                  className="sc-icon-btn"
                   onClick={toggleDark}
                   title={darkMode ? 'Chế độ sáng' : 'Chế độ tối'}
                   aria-label={darkMode ? 'Chế độ sáng' : 'Chế độ tối'}
-                  style={{
-                    border: '0.5px solid var(--sc-border1)',
-                    borderRadius: 20,
-                    padding: '4px 8px',
-                    background: 'var(--sc-bg1)',
-                    cursor: 'pointer',
-                    fontSize: 13,
-                  }}
                 >
                   {darkMode ? '☀️' : '🌙'}
                 </button>
                 <button
+                  className="sc-icon-btn"
                   onClick={toggleSound}
                   title={soundOn ? 'Tắt âm báo' : 'Bật âm báo'}
                   aria-label={soundOn ? 'Tắt âm báo' : 'Bật âm báo'}
-                  style={{
-                    border: '0.5px solid var(--sc-border1)',
-                    borderRadius: 20,
-                    padding: '4px 8px',
-                    background: 'var(--sc-bg1)',
-                    cursor: 'pointer',
-                    fontSize: 13,
-                  }}
                 >
                   {soundOn ? '🔊' : '🔇'}
                 </button>
                 <button
+                  className="sc-icon-btn"
                   onClick={() => setPrivacyShield(true)}
                   title="Che màn hình nhanh (Alt+H)"
                   aria-label="Che màn hình nhanh"
-                  style={{
-                    border: '0.5px solid var(--sc-border1)',
-                    borderRadius: 20,
-                    padding: '4px 8px',
-                    background: 'var(--sc-bg1)',
-                    cursor: 'pointer',
-                    fontSize: 12,
-                  }}
                 >
                   🙈
                 </button>
                 <button
+                  className="sc-icon-btn sc-icon-btn-danger"
                   onClick={() => {
                     if (soundOnRef.current) playPanic()
                     setShowPanic(true)
                   }}
                   title="Panic Mode — tự hủy khẩn cấp (hoặc Esc × 3)"
                   aria-label="Panic Mode — tự hủy khẩn cấp"
-                  style={{
-                    border: '0.5px solid #F09595',
-                    borderRadius: 20,
-                    padding: '4px 8px',
-                    background: '#FCEBEB',
-                    cursor: 'pointer',
-                    fontSize: 12,
-                  }}
                 >
                   🚨
                 </button>
                 <button
+                  className="sc-icon-btn"
                   onClick={handleLeave}
                   title="Rời kênh"
                   aria-label="Rời kênh"
-                  style={{
-                    border: '0.5px solid var(--sc-border1)',
-                    borderRadius: 20,
-                    padding: '4px 9px',
-                    background: 'var(--sc-bg1)',
-                    cursor: 'pointer',
-                    fontSize: 10.5,
-                    color: 'var(--sc-text2)',
-                  }}
+                  style={{ fontSize: 11, fontWeight: 700 }}
                 >
                   ✕
                 </button>
@@ -2262,6 +2205,8 @@ export default function App() {
             <div
               style={{
                 display: 'flex',
+                gap: 4,
+                padding: '6px 10px',
                 borderBottom: '0.5px solid var(--sc-border1)',
                 background: 'var(--sc-bg2)',
                 flexShrink: 0,
@@ -2270,7 +2215,11 @@ export default function App() {
               }}
             >
               {TABS.map(([k, lbl]) => (
-                <button key={k} onClick={() => setTab(k)} style={tabStyle(tab === k)}>
+                <button
+                  key={k}
+                  className={`sc-tab-btn ${tab === k ? 'sc-tab-btn-active' : ''}`}
+                  onClick={() => setTab(k)}
+                >
                   {lbl}
                 </button>
               ))}
@@ -2371,16 +2320,58 @@ export default function App() {
                 {/* MESSAGES */}
                 <div
                   ref={chatRef}
+                  className="sc-chat-canvas"
                   onScroll={handleScroll}
                   style={{
                     flex: 1,
                     overflowY: 'auto',
-                    padding: '10px 14px',
+                    padding: '14px 16px',
                     display: 'flex',
                     flexDirection: 'column',
                     minHeight: 0,
                   }}
                 >
+                  {stats.n === 0 && !search.trim() && (
+                    <div
+                      style={{
+                        margin: '18px auto 12px',
+                        maxWidth: 340,
+                        textAlign: 'center',
+                        padding: '16px 18px',
+                        borderRadius: 16,
+                        background: 'var(--sc-bg1)',
+                        border: '0.5px solid var(--sc-border1)',
+                        boxShadow: '0 4px 18px rgba(0,0,0,0.06)',
+                        animation: 'scFadeIn 0.25s ease',
+                      }}
+                    >
+                      <div style={{ fontSize: 26, marginBottom: 6 }}>🛡️</div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 4 }}>
+                        Kênh mã hóa đầu cuối đã sẵn sàng
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'var(--sc-text2)', lineHeight: 1.6 }}>
+                        Mọi tin nhắn, ảnh, tệp và thoại đều được mã hóa AES-256-GCM + ký số ECDSA P-256 ngay trên thiết bị.
+                      </div>
+                      {!decoyMode && peerAgentId && !peerVerified && (
+                        <button
+                          onClick={() => setShowFPModal(true)}
+                          style={{
+                            marginTop: 10,
+                            padding: '5px 12px',
+                            borderRadius: 99,
+                            border: '0.5px solid var(--sc-accent)',
+                            background: 'var(--sc-accent-soft)',
+                            color: 'var(--sc-accent)',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          🔑 Xác minh Safety Number
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {visible.map((msg, i) => {
                     if (msg.system) {
                       return (
@@ -2632,78 +2623,27 @@ export default function App() {
                     </div>
                   )}
 
-                  {!editingMsg && !voiceMode && (
-                    <div
-                      style={{
-                        display: 'flex',
-                        gap: 5,
-                        marginBottom: 7,
-                        overflowX: 'auto',
-                        paddingBottom: 2,
-                        scrollbarWidth: 'none',
-                      }}
-                    >
-                      {QUICK_MSGS.map((q, i) => (
-                        <button
-                          key={i}
-                          onClick={() => {
-                            setInput(q)
-                            inputRef.current?.focus()
-                          }}
-                          style={{
-                            padding: '2.5px 9px',
-                            borderRadius: 10,
-                            flexShrink: 0,
-                            border: '0.5px solid var(--sc-border2)',
-                            background: 'var(--sc-bg1)',
-                            color: 'var(--sc-text2)',
-                            fontSize: 9.5,
-                            cursor: 'pointer',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {q.slice(0, 24)}…
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
                   {!voiceMode && (
-                    <div style={{ display: 'flex', gap: 6, marginBottom: 7, alignItems: 'flex-end' }}>
+                    <div
+                      className={`sc-composer-box ${editingMsg ? 'sc-composer-box-edit' : ''}`}
+                      style={{ marginBottom: 8 }}
+                    >
                       <button
+                        className="sc-composer-action"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={!peerOnline && !decoyMode}
                         title="Đính kèm tệp hoặc kéo thả (tối đa 5MB)"
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: 8,
-                          border: '0.5px solid var(--sc-border1)',
-                          background: 'var(--sc-bg1)',
-                          cursor: peerOnline || decoyMode ? 'pointer' : 'not-allowed',
-                          fontSize: 15,
-                          color: peerOnline || decoyMode ? 'var(--sc-text1)' : 'var(--sc-text3)',
-                          flexShrink: 0,
-                          opacity: peerOnline || decoyMode ? 1 : 0.5,
-                        }}
+                        aria-label="Đính kèm tệp"
                       >
                         📎
                       </button>
 
                       <button
+                        className="sc-composer-action"
                         onClick={() => setVoiceMode(true)}
                         disabled={!peerOnline && !decoyMode}
                         title="Ghi âm tin nhắn thoại"
-                        style={{
-                          padding: '8px 10px',
-                          borderRadius: 8,
-                          border: '0.5px solid var(--sc-border1)',
-                          background: 'var(--sc-bg1)',
-                          cursor: peerOnline || decoyMode ? 'pointer' : 'not-allowed',
-                          fontSize: 15,
-                          color: peerOnline || decoyMode ? 'var(--sc-text1)' : 'var(--sc-text3)',
-                          flexShrink: 0,
-                          opacity: peerOnline || decoyMode ? 1 : 0.5,
-                        }}
+                        aria-label="Ghi âm tin nhắn thoại"
                       >
                         🎙
                       </button>
@@ -2722,7 +2662,7 @@ export default function App() {
                           editingMsg
                             ? 'Chỉnh sửa tin nhắn… (Markdown hỗ trợ)'
                             : peerOnline || decoyMode
-                              ? 'Nhắn tin… hỗ trợ **bold** *italic* ~~strike~~ `code` (kéo thả tệp hoặc dán ảnh)'
+                              ? 'Nhập tin nhắn bảo mật… (kéo thả tệp hoặc dán ảnh)'
                               : 'Chờ đối phương tham gia…'
                         }
                         disabled={!peerOnline && !decoyMode}
@@ -2730,40 +2670,33 @@ export default function App() {
                         rows={1}
                         style={{
                           flex: 1,
-                          padding: '8px 12px',
-                          fontSize: 13,
-                          border: `0.5px solid ${editingMsg ? '#EF9F27' : 'var(--sc-border1)'}`,
-                          borderRadius: 8,
-                          background: 'var(--sc-bg1)',
+                          padding: '7px 6px',
+                          fontSize: 13.5,
+                          border: 'none',
+                          background: 'transparent',
                           color: 'var(--sc-text1)',
                           outline: 'none',
                           resize: 'none',
-                          lineHeight: 1.5,
-                          minHeight: 38,
+                          lineHeight: 1.48,
+                          minHeight: 34,
                           maxHeight: 110,
                           overflowY: 'auto',
                         }}
                       />
 
                       <button
+                        className="sc-send-btn"
                         onClick={() => void sendMsg()}
                         disabled={!canSendInput}
                         style={{
-                          padding: '8px 14px',
-                          borderRadius: 8,
-                          border: 'none',
-                          flexShrink: 0,
                           background: canSendInput
                             ? editingMsg
-                              ? 'linear-gradient(135deg,#EF9F27,#C77B0A)'
-                              : 'linear-gradient(135deg,#1D9E75,#0A7055)'
+                              ? 'linear-gradient(135deg,#F59E0B,#D97706)'
+                              : 'linear-gradient(135deg,#10B981,#059669)'
                             : 'var(--sc-bg3)',
                           color: canSendInput ? 'white' : 'var(--sc-text3)',
-                          fontSize: 12,
-                          fontWeight: 600,
                           cursor: canSendInput ? 'pointer' : 'not-allowed',
-                          alignSelf: 'flex-end',
-                          boxShadow: canSendInput ? '0 2px 8px rgba(29,158,117,0.35)' : 'none',
+                          boxShadow: canSendInput ? '0 3px 10px rgba(16,185,129,0.32)' : 'none',
                         }}
                       >
                         {editingMsg ? '✏️ Lưu' : '🔒 Gửi'}
@@ -2772,20 +2705,33 @@ export default function App() {
                   )}
 
                   {/* Controls row */}
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <span style={{ fontSize: 10, color: 'var(--sc-text2)' }}>Tự hủy:</span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '2px 7px',
+                        borderRadius: 7,
+                        background: destSecs > 0 ? 'var(--sc-accent-soft)' : 'var(--sc-bg1)',
+                        border: `0.5px solid ${destSecs > 0 ? 'var(--sc-accent)' : 'var(--sc-border2)'}`,
+                      }}
+                    >
+                      <span style={{ fontSize: 10.5, color: destSecs > 0 ? 'var(--sc-accent)' : 'var(--sc-text2)', fontWeight: destSecs > 0 ? 600 : 400 }}>
+                        ⏱ Tự hủy:
+                      </span>
                       <select
                         value={destSecs}
                         onChange={(e) => setDestSecs(Number(e.target.value))}
                         style={{
-                          fontSize: 10,
-                          padding: '2px 5px',
-                          border: '0.5px solid var(--sc-border2)',
-                          borderRadius: 5,
-                          background: 'var(--sc-bg1)',
-                          color: 'var(--sc-text1)',
+                          fontSize: 10.5,
+                          padding: '1px 2px',
+                          border: 'none',
+                          background: 'transparent',
+                          color: destSecs > 0 ? 'var(--sc-accent)' : 'var(--sc-text1)',
+                          fontWeight: destSecs > 0 ? 700 : 500,
                           cursor: 'pointer',
+                          outline: 'none',
                         }}
                       >
                         <option value={0}>Tắt</option>
@@ -2797,79 +2743,47 @@ export default function App() {
                       </select>
                     </div>
                     <label
+                      className="sc-util-btn"
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        fontSize: 10,
-                        color: 'var(--sc-text2)',
-                        cursor: 'pointer',
+                        background: showRaw ? 'var(--sc-accent-soft)' : undefined,
+                        borderColor: showRaw ? 'var(--sc-accent)' : undefined,
+                        color: showRaw ? 'var(--sc-accent)' : undefined,
                       }}
                     >
                       <input
                         type="checkbox"
                         checked={showRaw}
                         onChange={(e) => setShowRaw(e.target.checked)}
-                        style={{ width: 11, height: 11 }}
+                        style={{ width: 11, height: 11, margin: 0, accentColor: '#10B981' }}
                       />
                       Ciphertext
                     </label>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        color:
-                          (editingMsg ? editText : input).length > 3500
-                            ? '#A32D2D'
-                            : (editingMsg ? editText : input).length > 2800
-                              ? '#854F0B'
-                              : 'var(--sc-text3)',
-                      }}
-                    >
-                      {(editingMsg ? editText : input).length}/4000
-                    </span>
-                    <button
-                      onClick={() => setShowSearch((s) => !s)}
-                      style={{
-                        fontSize: 10,
-                        padding: '2px 8px',
-                        border: '0.5px solid var(--sc-border2)',
-                        borderRadius: 5,
-                        background: 'none',
-                        cursor: 'pointer',
-                        color: 'var(--sc-text2)',
-                      }}
-                    >
+                    <button className="sc-util-btn" onClick={() => setShowSearch((s) => !s)}>
                       🔍 Tìm
                     </button>
-                    <button
-                      onClick={clearChat}
-                      style={{
-                        fontSize: 10,
-                        padding: '2px 8px',
-                        border: '0.5px solid var(--sc-border2)',
-                        borderRadius: 5,
-                        background: 'none',
-                        cursor: 'pointer',
-                        color: 'var(--sc-text2)',
-                      }}
-                    >
+                    <button className="sc-util-btn" onClick={clearChat}>
                       🗑 Xóa
                     </button>
                     {!decoyMode && (
-                      <button
-                        onClick={exportChat}
-                        style={{
-                          fontSize: 10,
-                          padding: '2px 8px',
-                          border: '0.5px solid var(--sc-border2)',
-                          borderRadius: 5,
-                          background: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--sc-text2)',
-                        }}
-                      >
+                      <button className="sc-util-btn" onClick={exportChat}>
                         💾 Xuất
                       </button>
+                    )}
+                    {(editingMsg ? editText : input).length > 0 && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontFamily: 'ui-monospace, Consolas, monospace',
+                          color:
+                            (editingMsg ? editText : input).length > 3500
+                              ? '#EF4444'
+                              : (editingMsg ? editText : input).length > 2800
+                                ? '#F59E0B'
+                                : 'var(--sc-text3)',
+                        }}
+                      >
+                        {(editingMsg ? editText : input).length}/4000
+                      </span>
                     )}
                     <span style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--sc-text3)' }}>
                       {stats.n} tin · {stats.r} đọc · Seq#{seqDisplay}
@@ -3065,7 +2979,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.6 · Multi-Device E2E
+                SecureChat v2.7 · Multi-Device E2E
               </span>
             </div>
           </>
