@@ -44,7 +44,7 @@ export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 10 }}>
-          Quy trình mã hóa End-to-End v2.3
+          Quy trình mã hóa End-to-End v2.6
         </div>
         {steps.map(([n, name, desc, bg, fg], i) => (
           <div key={n} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: i < steps.length - 1 ? 8 : 0 }}>
@@ -621,7 +621,7 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
   const urlRe = /https?:\/\/[^\s<>"]+/g
 
   for (const m of textMsgs) {
-    for (const u of m.plainText.match(urlRe) || []) links.add(u)
+    for (const u of m.plainText.match(urlRe) || []) links.add(u.replace(/[.,!?;:)\]]+$/, ''))
     if (emailRe.test(m.plainText)) piiFlags.push(`Email trong tin Seq#${m.seq ?? '?'}`)
     if (phoneRe.test(m.plainText)) piiFlags.push(`SĐT Việt Nam trong tin Seq#${m.seq ?? '?'}`)
     if (tokenRe.test(m.plainText)) piiFlags.push(`⚠️ API Key / Token trong tin Seq#${m.seq ?? '?'}`)
@@ -657,20 +657,30 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
 
 export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null }) {
   const [provider, setProvider] = useState<AIProvider>('local')
-  const [apiKey, setApiKey] = useState(() => safeStorageGet('sc-ai-key', true) || '')
+  const [apiKeys, setApiKeys] = useState<{ gemini: string; claude: string }>(() => ({
+    gemini: safeStorageGet('sc-ai-key-gemini', true) || safeStorageGet('sc-ai-key', true) || '',
+    claude: safeStorageGet('sc-ai-key-claude', true) || '',
+  }))
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [history, setHistory] = useState<AIHistoryItem[]>([])
   const [showKey, setShowKey] = useState(false)
   const histRef = useRef<HTMLDivElement | null>(null)
 
+  const apiKey = provider === 'gemini' ? apiKeys.gemini : provider === 'claude' ? apiKeys.claude : ''
+
   useEffect(() => {
     if (histRef.current) histRef.current.scrollTop = histRef.current.scrollHeight
   }, [history])
 
   const saveKey = (k: string) => {
-    safeStorageSet('sc-ai-key', k, true)
-    setApiKey(k)
+    if (provider === 'gemini') {
+      safeStorageSet('sc-ai-key-gemini', k, true)
+      setApiKeys((prev) => ({ ...prev, gemini: k }))
+    } else if (provider === 'claude') {
+      safeStorageSet('sc-ai-key-claude', k, true)
+      setApiKeys((prev) => ({ ...prev, claude: k }))
+    }
   }
 
   const buildContext = () =>
@@ -720,13 +730,19 @@ export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null })
             body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
           },
         )
-        const data = (await res.json()) as {
+        const rawText = await res.text()
+        let data: {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
           error?: { message?: string }
+        } = {}
+        try {
+          data = JSON.parse(rawText) as typeof data
+        } catch {
+          // Non-JSON error body
         }
         const reply =
-          data.candidates?.[0]?.content?.parts?.[0]?.text ||
-          `⚠️ Lỗi Gemini API: ${data.error?.message || res.statusText}`
+          (res.ok ? data.candidates?.[0]?.content?.parts?.[0]?.text : undefined) ||
+          `⚠️ Lỗi Gemini API (${res.status}): ${data.error?.message || res.statusText || rawText.slice(0, 140)}`
         setHistory([...newHist, { role: 'assistant', content: reply }])
       } else {
         const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -744,11 +760,19 @@ export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null })
             messages: newHist,
           }),
         })
-        const data = (await res.json()) as {
+        const rawText = await res.text()
+        let data: {
           content?: Array<{ text?: string }>
           error?: { message?: string }
+        } = {}
+        try {
+          data = JSON.parse(rawText) as typeof data
+        } catch {
+          // Non-JSON error body
         }
-        const reply = data.content?.[0]?.text || `⚠️ Lỗi Claude API: ${data.error?.message || res.statusText}`
+        const reply =
+          (res.ok ? data.content?.[0]?.text : undefined) ||
+          `⚠️ Lỗi Claude API (${res.status}): ${data.error?.message || res.statusText || rawText.slice(0, 140)}`
         setHistory([...newHist, { role: 'assistant', content: reply }])
       }
     } catch (e) {

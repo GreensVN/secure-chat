@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatMessage } from '../types'
-import { EMOJI_LIST, fmtBytes, fmtDur, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyText, EMOJI_LIST, fmtBytes, fmtDur, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
 import { MarkdownText } from './MarkdownText'
 import { Avatar, DestructBar, RelTime } from './SharedUI'
 
@@ -55,7 +55,9 @@ interface BubbleProps {
   onPin: (id: string) => void
   onZoomImage: (src: string, name?: string) => void
   onCopyToast: () => void
+  onJumpToMessage?: (id: string) => void
   isGrouped: boolean
+  highlighted?: boolean
   onRead?: ((id: string) => void) | null
 }
 
@@ -72,12 +74,15 @@ export function Bubble({
   onPin,
   onZoomImage,
   onCopyToast,
+  onJumpToMessage,
   isGrouped,
+  highlighted = false,
   onRead,
 }: BubbleProps) {
   const sent = msg.sender === me
   const [menu, setMenu] = useState(false)
   const [picker, setPicker] = useState(false)
+  const [openDown, setOpenDown] = useState(false)
   const [emojiSearch, setEmojiSearch] = useState('')
   const wrapperRef = useRef<HTMLDivElement | null>(null)
 
@@ -90,8 +95,19 @@ export function Bubble({
         setEmojiSearch('')
       }
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenu(false)
+        setPicker(false)
+        setEmojiSearch('')
+      }
+    }
     document.addEventListener('pointerdown', onOutside)
-    return () => document.removeEventListener('pointerdown', onOutside)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [menu, picker])
 
   const reactEntries = Object.entries(msg.reactions || {}).filter(([, users]) => users.length > 0)
@@ -123,7 +139,7 @@ export function Bubble({
             : fileP
               ? `[File: ${fileP.name}]`
               : msg.plainText
-        navigator.clipboard?.writeText(txt).catch(() => undefined)
+        void copyText(txt)
         onCopyToast()
         setMenu(false)
       },
@@ -139,6 +155,7 @@ export function Bubble({
   const inner = (
     <div
       ref={wrapperRef}
+      data-msg-id={msg.id}
       style={{
         display: 'flex',
         flexDirection: sent ? 'row-reverse' : 'row',
@@ -147,11 +164,9 @@ export function Bubble({
         paddingBottom: hasReact ? 20 : 0,
         position: 'relative',
         marginTop: isGrouped ? 2 : 9,
-      }}
-      onMouseLeave={() => {
-        setMenu(false)
-        setPicker(false)
-        setEmojiSearch('')
+        borderRadius: 12,
+        background: highlighted ? 'rgba(29,158,117,0.16)' : 'transparent',
+        transition: 'background 0.4s ease',
       }}
     >
       {isGrouped ? <div style={{ width: 26, flexShrink: 0 }} /> : <Avatar agentId={msg.sender} />}
@@ -174,6 +189,8 @@ export function Bubble({
 
         {msg.replyTo && (
           <div
+            onClick={() => msg.replyTo && onJumpToMessage?.(msg.replyTo.id)}
+            title="Nhấn để cuộn tới tin nhắn gốc"
             style={{
               marginBottom: 4,
               padding: '4px 9px',
@@ -184,6 +201,7 @@ export function Bubble({
               color: 'var(--sc-text2)',
               wordBreak: 'break-word',
               lineHeight: 1.4,
+              cursor: onJumpToMessage ? 'pointer' : 'default',
             }}
           >
             <span
@@ -203,6 +221,9 @@ export function Bubble({
 
         <div
           onClick={() => {
+            if (!menu && wrapperRef.current) {
+              setOpenDown(wrapperRef.current.getBoundingClientRect().top < 270)
+            }
             setMenu((v) => !v)
             setPicker(false)
           }}
@@ -427,7 +448,7 @@ export function Bubble({
             style={{
               position: 'absolute',
               [sent ? 'right' : 'left']: 0,
-              bottom: 'calc(100% + 4px)',
+              ...(openDown ? { top: 'calc(100% + 4px)' } : { bottom: 'calc(100% + 4px)' }),
               background: 'var(--sc-bg1)',
               border: '0.5px solid var(--sc-border1)',
               borderRadius: 10,
@@ -466,7 +487,7 @@ export function Bubble({
             style={{
               position: 'absolute',
               [sent ? 'right' : 'left']: 0,
-              bottom: 'calc(100% + 4px)',
+              ...(openDown ? { top: 'calc(100% + 4px)' } : { bottom: 'calc(100% + 4px)' }),
               background: 'var(--sc-bg1)',
               border: '0.5px solid var(--sc-border1)',
               borderRadius: 12,

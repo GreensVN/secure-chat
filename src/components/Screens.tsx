@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { genRoom, hashDecoyPhrase, normalizeRoomCode } from '../crypto'
 import { isValidRelayUrl } from '../transport'
 import type { TransportMode, TransportStatus } from '../types'
-import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils'
+import { copyText, safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils'
 
 interface SetupScreenProps {
   initialRoom?: string
@@ -103,7 +103,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.3</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.6</span>
         </div>
         <div
           style={{
@@ -522,7 +522,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
 
   const copyCode = () => {
     if (!room) return
-    navigator.clipboard?.writeText(room).catch(() => undefined)
+    void copyText(room)
     setCopied('code')
     setTimeout(() => setCopied(null), 2000)
   }
@@ -534,7 +534,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
   }
 
   const copyLink = () => {
-    navigator.clipboard?.writeText(getInviteUrl()).catch(() => undefined)
+    void copyText(getInviteUrl())
     setCopied('link')
     setTimeout(() => setCopied(null), 2000)
   }
