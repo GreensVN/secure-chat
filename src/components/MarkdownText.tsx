@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { copyText, isSafeUrl } from '../utils'
 
@@ -96,11 +96,21 @@ const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
 
 function CodeBlock({ lang, code, sent }: { lang: string; code: string; sent: boolean }) {
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
   const copy = (e: React.MouseEvent) => {
     e.stopPropagation()
     void copyText(code)
     setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => {
+      setCopied(false)
+      timerRef.current = null
+    }, 1800)
   }
   return (
     <div

@@ -3,9 +3,29 @@ import type { CSSProperties } from 'react'
 import type { ToastItem } from '../types'
 import { agentInit, agentPal, toRelTime, useGlobalClock } from '../utils'
 
-export function Avatar({ agentId, size = 28 }: { agentId?: string | null; size?: number }) {
+const getAvatarLabel = (agentId?: string | null, displayName?: string): string => {
+  const clean = displayName?.trim()
+  if (clean) {
+    const words = clean.split(/\s+/).filter(Boolean)
+    if (words.length >= 2) {
+      return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase()
+    }
+    return clean.slice(0, 2).toUpperCase()
+  }
+  return agentInit(agentId || '?')
+}
+
+export function Avatar({
+  agentId,
+  displayName,
+  size = 28,
+}: {
+  agentId?: string | null
+  displayName?: string
+  size?: number
+}) {
   const pal = agentPal(agentId || '?')
-  const init = agentInit(agentId || '?')
+  const init = getAvatarLabel(agentId, displayName)
   return (
     <div
       style={{
@@ -17,13 +37,13 @@ export function Avatar({ agentId, size = 28 }: { agentId?: string | null; size?:
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontSize: size > 28 ? 10 : 8.5,
+        fontSize: size > 28 ? 10.5 : 9,
         fontWeight: 700,
         flexShrink: 0,
         userSelect: 'none',
         boxShadow: '0 2px 6px rgba(0,0,0,0.14)',
         border: '1.5px solid rgba(255,255,255,0.45)',
-        fontFamily: 'ui-monospace, Consolas, monospace',
+        fontFamily: displayName ? 'inherit' : 'ui-monospace, Consolas, monospace',
       }}
     >
       {init}
@@ -31,22 +51,29 @@ export function Avatar({ agentId, size = 28 }: { agentId?: string | null; size?:
   )
 }
 
-export function TypingIndicator({ agentIds }: { agentIds: string[] }) {
+export function TypingIndicator({
+  agentIds,
+  nameMap,
+}: {
+  agentIds: string[]
+  nameMap?: Record<string, string>
+}) {
   if (!agentIds.length) return null
   const shown = agentIds.slice(0, 3)
+  const resolveName = (id: string) => nameMap?.[id] || id
   const label =
     agentIds.length === 1
-      ? `${agentIds[0]} đang nhập`
+      ? `${resolveName(agentIds[0])} đang nhập`
       : agentIds.length === 2
-        ? `${agentIds[0]}, ${agentIds[1]} đang nhập`
-        : `${agentIds[0]} và ${agentIds.length - 1} người khác đang nhập`
+        ? `${resolveName(agentIds[0])}, ${resolveName(agentIds[1])} đang nhập`
+        : `${resolveName(agentIds[0])} và ${agentIds.length - 1} người khác đang nhập`
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', animation: 'scFadeIn 0.18s ease' }}>
       <div style={{ display: 'flex', alignItems: 'center' }}>
         {shown.map((id, idx) => (
           <div key={id} style={{ marginLeft: idx === 0 ? 0 : -8, zIndex: shown.length - idx }}>
-            <Avatar agentId={id} size={24} />
+            <Avatar agentId={id} displayName={nameMap?.[id]} size={24} />
           </div>
         ))}
       </div>
@@ -78,9 +105,7 @@ export function TypingIndicator({ agentIds }: { agentIds: string[] }) {
             />
           ))}
         </div>
-        {agentIds.length > 1 && (
-          <span style={{ fontSize: 10, color: 'var(--sc-text3)', marginLeft: 2 }}>{label}</span>
-        )}
+        <span style={{ fontSize: 10, color: 'var(--sc-text3)', marginLeft: 2 }}>{label}</span>
       </div>
     </div>
   )

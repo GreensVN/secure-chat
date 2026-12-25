@@ -22,6 +22,7 @@ export interface KeyBundle {
 
 export interface PeerInfo {
   agentId: string
+  displayName?: string
   ecdhPubHex: string
   ecdsaPubHex: string
   fp: string
@@ -44,6 +45,7 @@ export interface SafetyNumberInfo {
 export interface ReplyPreview {
   id: string
   sender: string
+  senderName?: string
   text: string
 }
 
@@ -73,6 +75,7 @@ export type MediaPayload = ImagePayload | VoicePayload | FilePayload
 export interface ChatMessage {
   id: string
   sender: string
+  senderName?: string
   plainText: string
   iv?: string
   ct?: string
@@ -142,6 +145,7 @@ export type BroadcastPacket =
   | {
       type: 'PRESENCE'
       agentId: string
+      displayName?: string
       ecdhPubHex: string
       ecdsaPubHex: string
       fp: string
@@ -238,6 +242,7 @@ export type BroadcastPacket =
       sid: string
       shares: Record<string, WrappedGroupShare>
       sig: string
+      isSync?: boolean
       room: string
     }
   | {

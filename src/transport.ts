@@ -209,6 +209,7 @@ export class SecureTransport {
   private chunkSendTimers = new Set<ReturnType<typeof setTimeout>>()
   private onlineHandler: (() => void) | null = null
   private offlineHandler: (() => void) | null = null
+  private visibilityHandler: (() => void) | null = null
 
   private seenPids = new Set<string>()
   private chunkBuffers = new Map<string, ChunkBuffer>()
@@ -266,6 +267,7 @@ export class SecureTransport {
       }
     }
     window.addEventListener('online', this.onlineHandler)
+
     this.offlineHandler = () => {
       if (this.closed) return
       this.relayConnected = false
@@ -277,6 +279,23 @@ export class SecureTransport {
       })
     }
     window.addEventListener('offline', this.offlineHandler)
+
+    // Re-verify relay socket immediately when returning from background/sleep on mobile
+    this.visibilityHandler = () => {
+      if (this.closed || document.hidden) return
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.retryDelayMs = 1500
+        this.connectNextBroker()
+      } else if (this.relayConnected) {
+        try {
+          this.ws.send(buildPingReqPacket())
+        } catch {
+          this.retryDelayMs = 1500
+          this.connectNextBroker()
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', this.visibilityHandler)
 
     // 2. Connect to Public WSS MQTT Relay for cross-device internet communication
     this.connectNextBroker()
@@ -629,6 +648,10 @@ export class SecureTransport {
     if (this.offlineHandler) {
       window.removeEventListener('offline', this.offlineHandler)
       this.offlineHandler = null
+    }
+    if (this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler)
+      this.visibilityHandler = null
     }
     if (this.chunkSweepTimer) {
       clearInterval(this.chunkSweepTimer)

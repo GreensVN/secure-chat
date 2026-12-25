@@ -126,6 +126,7 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
         })
       }, 1000)
     } catch (e) {
+      stopTracks()
       const msg = e instanceof Error ? e.message : String(e)
       onError?.(`Không thể truy cập microphone: ${msg}`)
     }
