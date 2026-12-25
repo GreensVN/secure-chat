@@ -1,8 +1,8 @@
-# SecureChat v2.11
+# SecureChat v2.12
 
 Ứng dụng nhắn tin ẩn danh mã hóa đầu cuối (End-to-End Encrypted) đa thiết bị hỗ trợ cả **Chat 1-1 Riêng tư** và **Chat Nhóm E2E**, chạy hoàn toàn trên trình duyệt bằng **Web Crypto API**, **MQTT-over-WSS Zero-Knowledge Relay** và **BroadcastChannel API**.
 
-## Kiến trúc bảo mật (v2.11)
+## Kiến trúc bảo mật (v2.12)
 
 - **Chat 1-1 Riêng tư (Direct E2E)**: Trao đổi khóa ECDH P-256 + **HKDF-SHA-256** (gắn salt theo mã phòng) chuẩn NIST SP 800-56A, tự động chặn thiết bị thứ 3 và hỗ trợ xác minh **Safety Number (SAS)** đối xứng (6 emoji + mã hex 32 ký tự).
 - **Chat Nhóm E2E (Group E2E)**: Dẫn xuất khóa nhóm AES-256-GCM bằng **PBKDF2-SHA-256 (100.000 vòng)** kết hợp tùy chọn mật khẩu nhóm, xác thực chữ ký ECDSA P-256 & Anti-Replay độc lập cho từng thành viên, hỗ trợ xoay khóa nhóm PFS (bọc riêng bằng ECDH từng thành viên) và **tự động đồng bộ Epoch cho thành viên vào sau**.

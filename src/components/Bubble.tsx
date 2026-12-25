@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ChatMessage } from '../types'
-import { copyText, EMOJI_LIST, fmtBytes, fmtDur, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyText, downloadDataUrl, EMOJI_LIST, fmtBytes, fmtDur, getFileMeta, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
 import { MarkdownText } from './MarkdownText'
 import { Avatar, DestructBar, RelTime } from './SharedUI'
 
@@ -69,7 +69,7 @@ interface BubbleProps {
   onShowCrypto: (msg: ChatMessage) => void
   onEdit: (msg: ChatMessage) => void
   onPin: (id: string) => void
-  onZoomImage: (src: string, name?: string) => void
+  onZoomImage: (src: string, name?: string, caption?: string, meta?: string) => void
   onCopyToast: () => void
   onJumpToMessage?: (id: string) => void
   isGrouped: boolean
@@ -155,11 +155,11 @@ export function Bubble({
       '📋  Sao chép',
       () => {
         const txt = imgP
-          ? `[Hình: ${imgP.name || 'image'}]`
+          ? imgP.caption || `[Hình: ${imgP.name || 'image'}]`
           : voiceP
             ? '[Tin nhắn thoại]'
             : fileP
-              ? `[File: ${fileP.name}]`
+              ? fileP.caption || `[File: ${fileP.name}]`
               : msg.plainText
         void copyText(txt)
         onCopyToast()
@@ -307,20 +307,70 @@ export function Bubble({
                 alt={imgP.name || 'image'}
                 onClick={(e) => {
                   e.stopPropagation()
-                  onZoomImage(imgP.data, imgP.name)
+                  const metaParts = [
+                    imgP.width && imgP.height ? `${imgP.width}×${imgP.height}` : '',
+                    imgP.size ? fmtBytes(imgP.size) : '',
+                  ].filter(Boolean)
+                  onZoomImage(imgP.data, imgP.name, imgP.caption, metaParts.join(' · ') || undefined)
                 }}
                 style={{
-                  maxWidth: 250,
-                  maxHeight: 230,
+                  maxWidth: 260,
+                  maxHeight: 250,
                   borderRadius: 12,
                   display: 'block',
                   cursor: 'zoom-in',
                   objectFit: 'cover',
                 }}
               />
-              {imgP.name && (
-                <div style={{ fontSize: 9.5, marginTop: 4, paddingLeft: 2, color: sent ? 'rgba(255,255,255,0.78)' : 'var(--sc-text3)' }}>
-                  {imgP.name}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  marginTop: 5,
+                  paddingLeft: 2,
+                  paddingRight: 2,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    color: sent ? 'rgba(255,255,255,0.8)' : 'var(--sc-text3)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                  }}
+                >
+                  {imgP.name || 'image'}
+                  {imgP.width && imgP.height ? ` · ${imgP.width}×${imgP.height}` : ''}
+                  {imgP.size ? ` · ${fmtBytes(imgP.size)}` : ''}
+                </span>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    downloadDataUrl(imgP.data, imgP.name || 'securechat-image.png')
+                  }}
+                  title="Tải hình ảnh xuống"
+                  style={{
+                    border: 'none',
+                    background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
+                    color: sent ? '#ECFDF5' : 'var(--sc-accent)',
+                    borderRadius: 6,
+                    padding: '2px 7px',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  ⬇ Tải
+                </button>
+              </div>
+              {imgP.caption && (
+                <div style={{ fontSize: 13, lineHeight: 1.5, wordBreak: 'break-word', marginTop: 6, paddingLeft: 2 }}>
+                  <MarkdownText text={imgP.caption} sent={sent} />
                 </div>
               )}
             </div>
@@ -341,46 +391,110 @@ export function Bubble({
               <audio controls src={voiceP.data} style={{ height: 30, maxWidth: 240, width: '100%', display: 'block' }} />
             </div>
           ) : fileP ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 0' }}>
-              <div
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 10,
-                  background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: 18,
-                  flexShrink: 0,
-                }}
-              >
-                📎
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, color: sent ? 'white' : 'var(--sc-text1)', wordBreak: 'break-all' }}>
-                  {fileP.name || 'file'}
+            (() => {
+              const fmeta = getFileMeta(fileP.name || 'file', fileP.mime || '')
+              const isVideo = (fileP.mime || '').startsWith('video/')
+              const isAudio = (fileP.mime || '').startsWith('audio/')
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '2px 0' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 11,
+                        background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: 20,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {fmeta.icon}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: sent ? 'white' : 'var(--sc-text1)',
+                          wordBreak: 'break-word',
+                        }}
+                      >
+                        {fileP.name || 'file'}
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontSize: 10,
+                          color: sent ? 'rgba(255,255,255,0.82)' : 'var(--sc-text3)',
+                          marginTop: 2,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span
+                          style={{
+                            padding: '1px 6px',
+                            borderRadius: 5,
+                            background: sent ? 'rgba(255,255,255,0.16)' : 'var(--sc-bg3)',
+                            fontWeight: 700,
+                            fontSize: 9,
+                          }}
+                        >
+                          {fmeta.label}
+                        </span>
+                        <span>{fmtBytes(fileP.size || 0)}</span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        downloadDataUrl(fileP.data, fileP.name || 'securechat-file')
+                      }}
+                      title="Tải tệp xuống"
+                      style={{
+                        border: 'none',
+                        background: sent ? 'rgba(255,255,255,0.2)' : 'var(--sc-accent-soft)',
+                        color: sent ? 'white' : 'var(--sc-accent)',
+                        borderRadius: 8,
+                        padding: '6px 10px',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      ⬇ Tải
+                    </button>
+                  </div>
+                  {isVideo && (
+                    <video
+                      controls
+                      preload="metadata"
+                      src={fileP.data}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ maxWidth: 260, maxHeight: 200, borderRadius: 10, display: 'block', background: '#000' }}
+                    />
+                  )}
+                  {isAudio && (
+                    <audio
+                      controls
+                      src={fileP.data}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ height: 32, maxWidth: 250, width: '100%', display: 'block' }}
+                    />
+                  )}
+                  {fileP.caption && (
+                    <div style={{ fontSize: 13, lineHeight: 1.5, wordBreak: 'break-word' }}>
+                      <MarkdownText text={fileP.caption} sent={sent} />
+                    </div>
+                  )}
                 </div>
-                <div style={{ fontSize: 10, color: sent ? 'rgba(255,255,255,0.78)' : 'var(--sc-text3)', marginTop: 1 }}>
-                  {fmtBytes(fileP.size || 0)} · {fileP.mime || 'binary'}
-                </div>
-                <a
-                  href={fileP.data}
-                  download={fileP.name || 'file'}
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    display: 'inline-block',
-                    marginTop: 3,
-                    fontSize: 10.5,
-                    color: sent ? '#ECFDF5' : 'var(--sc-accent)',
-                    textDecoration: 'underline',
-                    fontWeight: 600,
-                  }}
-                >
-                  ⬇ Tải xuống
-                </a>
-              </div>
-            </div>
+              )
+            })()
           ) : (
             <div style={{ fontSize: 13.5, lineHeight: 1.58, wordBreak: 'break-word' }}>
               <MarkdownText text={msg.plainText} sent={sent} />

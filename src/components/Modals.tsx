@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChatMessage, KeyBundle, KeyEpochRecord, PeerInfo, SafetyNumberInfo } from '../types'
 import { buildSignatureInput, computeSafetyNumber, verifyECDSA } from '../crypto'
-import { copyText, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyImageDataUrl, copyText, downloadDataUrl, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
 import { Avatar } from './SharedUI'
 
 interface FingerprintModalProps {
@@ -768,12 +768,20 @@ export function PanicOverlay({ onConfirm, onCancel }: { onConfirm: () => void; o
 export function ImageLightbox({
   src,
   name,
+  caption,
+  meta,
   onClose,
+  onCopyResult,
 }: {
   src: string
   name?: string
+  caption?: string
+  meta?: string
   onClose: () => void
+  onCopyResult?: (ok: boolean) => void
 }) {
+  const [zoomed, setZoomed] = useState(false)
+
   return (
     <div
       onClick={onClose}
@@ -786,40 +794,108 @@ export function ImageLightbox({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 12,
-        background: 'rgba(0,0,0,0.86)',
+        background: 'rgba(0,0,0,0.88)',
         backdropFilter: 'blur(6px)',
         padding: 20,
       }}
     >
-      <img
-        src={src}
-        alt={name || 'image'}
+      <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          maxWidth: '92vw',
-          maxHeight: '80vh',
+          maxWidth: '94vw',
+          maxHeight: '76vh',
+          overflow: zoomed ? 'auto' : 'hidden',
           borderRadius: 10,
-          boxShadow: '0 16px 48px rgba(0,0,0,0.6)',
-          objectFit: 'contain',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
-      />
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
-        {name && <span style={{ color: 'rgba(255,255,255,0.8)', fontSize: 12 }}>{name}</span>}
-        <a
-          href={src}
-          download={name || 'securechat-image.png'}
+      >
+        <img
+          src={src}
+          alt={name || 'image'}
+          onClick={() => setZoomed((z) => !z)}
+          title={zoomed ? 'Nhấn để thu nhỏ' : 'Nhấn để phóng to'}
+          style={{
+            maxWidth: zoomed ? 'none' : '92vw',
+            maxHeight: zoomed ? 'none' : '76vh',
+            width: zoomed ? 'min(1400px, 160vw)' : 'auto',
+            borderRadius: 10,
+            boxShadow: '0 16px 48px rgba(0,0,0,0.6)',
+            objectFit: 'contain',
+            cursor: zoomed ? 'zoom-out' : 'zoom-in',
+            transition: 'transform 0.18s ease',
+          }}
+        />
+      </div>
+      {caption && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            color: 'rgba(255,255,255,0.92)',
+            fontSize: 12.5,
+            maxWidth: 520,
+            textAlign: 'center',
+            lineHeight: 1.5,
+          }}
+        >
+          {caption}
+        </div>
+      )}
+      <div
+        style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {(name || meta) && (
+          <span style={{ color: 'rgba(255,255,255,0.78)', fontSize: 11.5 }}>
+            {[name, meta].filter(Boolean).join(' · ')}
+          </span>
+        )}
+        <button
+          onClick={() => setZoomed((z) => !z)}
+          style={{
+            padding: '6px 11px',
+            borderRadius: 7,
+            border: '1px solid rgba(255,255,255,0.25)',
+            background: 'rgba(255,255,255,0.1)',
+            color: 'white',
+            fontSize: 11,
+            cursor: 'pointer',
+          }}
+        >
+          {zoomed ? '🔍 Thu nhỏ' : '🔎 Phóng to'}
+        </button>
+        <button
+          onClick={() => {
+            void copyImageDataUrl(src).then((ok) => onCopyResult?.(ok))
+          }}
+          style={{
+            padding: '6px 11px',
+            borderRadius: 7,
+            border: '1px solid rgba(255,255,255,0.25)',
+            background: 'rgba(255,255,255,0.1)',
+            color: 'white',
+            fontSize: 11,
+            cursor: 'pointer',
+          }}
+        >
+          📋 Chép ảnh
+        </button>
+        <button
+          onClick={() => downloadDataUrl(src, name || 'securechat-image.png')}
           style={{
             padding: '6px 12px',
             borderRadius: 7,
+            border: 'none',
             background: '#1D9E75',
             color: 'white',
             fontSize: 11,
             fontWeight: 600,
-            textDecoration: 'none',
+            cursor: 'pointer',
           }}
         >
           ⬇ Tải ảnh
-        </a>
+        </button>
         <button
           onClick={onClose}
           style={{
