@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { genRoom, hashDecoyPhrase, normalizeRoomCode } from '../crypto'
 import { isValidRelayUrl } from '../transport'
 import type { ChatMode, TransportStatus } from '../types'
@@ -37,6 +37,13 @@ export function SetupScreen({
   const [decoyPhrase, setDecoyPhrase] = useState('')
   const [decoyStored, setDecoyStored] = useState(false)
   const [hasDecoy, setHasDecoy] = useState(() => Boolean(safeStorageGet('sc-decoy-hash', true)))
+  const decoyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (decoyTimerRef.current) clearTimeout(decoyTimerRef.current)
+    }
+  }, [])
 
   const hasWebCrypto = typeof window !== 'undefined' && window.isSecureContext && Boolean(window.crypto?.subtle)
   const customBrokerInvalid = Boolean(customBroker.trim()) && !isValidRelayUrl(customBroker)
@@ -49,7 +56,8 @@ export function SetupScreen({
     setHasDecoy(true)
     setDecoyPhrase('')
     setDecoyStored(true)
-    setTimeout(() => setDecoyStored(false), 2000)
+    if (decoyTimerRef.current) clearTimeout(decoyTimerRef.current)
+    decoyTimerRef.current = setTimeout(() => setDecoyStored(false), 2000)
   }
 
   const clearDecoy = () => {
@@ -114,7 +122,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.10</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.11</span>
         </div>
         <div
           style={{
@@ -645,6 +653,14 @@ interface WaitingScreenProps {
 
 export function WaitingScreen({ myAgentId, myDisplayName, room, transportStatus, onLeave }: WaitingScreenProps) {
   const [copied, setCopied] = useState<'code' | 'link' | null>(null)
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    }
+  }, [])
+
   const isLocalhost =
     typeof window !== 'undefined' &&
     (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
@@ -654,7 +670,8 @@ export function WaitingScreen({ myAgentId, myDisplayName, room, transportStatus,
     if (!room) return
     void copyText(room)
     setCopied('code')
-    setTimeout(() => setCopied(null), 2000)
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = setTimeout(() => setCopied(null), 2000)
   }
 
   const getInviteUrl = () => {
@@ -667,7 +684,8 @@ export function WaitingScreen({ myAgentId, myDisplayName, room, transportStatus,
   const copyLink = () => {
     void copyText(getInviteUrl())
     setCopied('link')
-    setTimeout(() => setCopied(null), 2000)
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+    copiedTimerRef.current = setTimeout(() => setCopied(null), 2000)
   }
 
   const shareInvite = () => {

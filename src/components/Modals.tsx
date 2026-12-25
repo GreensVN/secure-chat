@@ -474,6 +474,7 @@ interface CryptoModalProps {
   peerECDSAPub: CryptoKey | null
   peerPubKeys?: Record<string, CryptoKey>
   onClose: () => void
+  onCopyToast?: () => void
 }
 
 export function CryptoModal({
@@ -484,6 +485,7 @@ export function CryptoModal({
   peerECDSAPub,
   peerPubKeys,
   onClose,
+  onCopyToast,
 }: CryptoModalProps) {
   const [verifyState, setVerifyState] = useState<'checking' | 'valid' | 'invalid'>('checking')
 
@@ -667,6 +669,7 @@ export function CryptoModal({
                 2,
               ),
             )
+            onCopyToast?.()
             onClose()
           }}
           style={{
