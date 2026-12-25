@@ -62,9 +62,23 @@ const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
         </a>,
       )
     } else if (m[8] && isSafeUrl(m[8])) {
-      const trailMatch = m[8].match(/([.,!?;:)\]]+)$/)
-      const cleanUrl = trailMatch ? m[8].slice(0, -trailMatch[1].length) : m[8]
-      const trailing = trailMatch ? trailMatch[1] : ''
+      let cleanUrl = m[8]
+      let trailing = ''
+      while (cleanUrl.length > 0) {
+        const lastCh = cleanUrl[cleanUrl.length - 1]
+        if (/[.,!?;:]/.test(lastCh)) {
+          trailing = lastCh + trailing
+          cleanUrl = cleanUrl.slice(0, -1)
+        } else if (lastCh === ')' && (cleanUrl.match(/\(/g)?.length ?? 0) < (cleanUrl.match(/\)/g)?.length ?? 0)) {
+          trailing = lastCh + trailing
+          cleanUrl = cleanUrl.slice(0, -1)
+        } else if (lastCh === ']' && (cleanUrl.match(/\[/g)?.length ?? 0) < (cleanUrl.match(/\]/g)?.length ?? 0)) {
+          trailing = lastCh + trailing
+          cleanUrl = cleanUrl.slice(0, -1)
+        } else {
+          break
+        }
+      }
       parts.push(
         <a
           key={`${key}-u${i++}`}
@@ -217,6 +231,20 @@ export function MarkdownText({ text, sent }: { text: string; sent: boolean }) {
         <div key={`li${i}`} style={{ display: 'flex', gap: 6, lineHeight: 1.55, paddingLeft: 4 }}>
           <span style={{ opacity: 0.7 }}>•</span>
           <span>{renderInline(listMatch[1], sent, `li${i}`)}</span>
+        </div>,
+      )
+      i++
+      continue
+    }
+
+    const orderedMatch = line.match(/^(\d{1,2})\.\s+(.+)/)
+    if (orderedMatch) {
+      elements.push(
+        <div key={`ol${i}`} style={{ display: 'flex', gap: 6, lineHeight: 1.55, paddingLeft: 4 }}>
+          <span style={{ opacity: 0.75, fontVariantNumeric: 'tabular-nums', minWidth: 16 }}>
+            {orderedMatch[1]}.
+          </span>
+          <span>{renderInline(orderedMatch[2], sent, `ol${i}`)}</span>
         </div>,
       )
       i++

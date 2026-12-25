@@ -35,6 +35,8 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const blobRef = useRef<Blob | null>(null)
   const cancelledRef = useRef(false)
+  const startingRef = useRef(false)
+  const durRef = useRef(0)
   const blobUrlRef = useRef<string | null>(null)
 
   const stopTracks = () => {
@@ -75,13 +77,19 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
   }, [])
 
   const startRec = async () => {
+    if (startingRef.current) return
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       onError?.('Trình duyệt không hỗ trợ ghi âm MediaRecorder')
       return
     }
+    startingRef.current = true
     try {
       cancelledRef.current = false
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (cancelledRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
       streamRef.current = stream
       const mimeType = pickAudioMime()
       const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream)
@@ -109,26 +117,30 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
       mr.start(100)
       mrRef.current = mr
       setState('recording')
+      durRef.current = 0
       setDur(0)
       timerRef.current = setInterval(() => {
-        setDur((d) => {
-          const next = d + 1
-          if (next >= MAX_VOICE_SECS) {
-            if (timerRef.current) {
-              clearInterval(timerRef.current)
-              timerRef.current = null
-            }
-            if (mrRef.current && mrRef.current.state !== 'inactive') {
-              mrRef.current.stop()
-            }
+        const next = durRef.current + 1
+        durRef.current = next
+        setDur(next)
+        if (next >= MAX_VOICE_SECS) {
+          if (timerRef.current) {
+            clearInterval(timerRef.current)
+            timerRef.current = null
           }
-          return next
-        })
+          if (mrRef.current && mrRef.current.state !== 'inactive') {
+            mrRef.current.stop()
+          }
+        }
       }, 1000)
     } catch (e) {
       stopTracks()
-      const msg = e instanceof Error ? e.message : String(e)
-      onError?.(`Không thể truy cập microphone: ${msg}`)
+      if (!cancelledRef.current) {
+        const msg = e instanceof Error ? e.message : String(e)
+        onError?.(`Không thể truy cập microphone: ${msg}`)
+      }
+    } finally {
+      startingRef.current = false
     }
   }
 
