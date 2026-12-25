@@ -98,6 +98,8 @@ const renderInline = (txt: string, sent: boolean, key: string): ReactNode[] => {
       if (trailing) {
         parts.push(<span key={`${key}-ut${i++}`}>{trailing}</span>)
       }
+    } else {
+      parts.push(<span key={`${key}-fb${i++}`}>{m[0]}</span>)
     }
     last = m.index + m[0].length
   }

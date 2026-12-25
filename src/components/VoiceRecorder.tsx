@@ -136,8 +136,15 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
     } catch (e) {
       stopTracks()
       if (!cancelledRef.current) {
-        const msg = e instanceof Error ? e.message : String(e)
-        onError?.(`Không thể truy cập microphone: ${msg}`)
+        const errName = e instanceof DOMException ? e.name : ''
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          onError?.('Bạn chưa cấp quyền microphone. Hãy cho phép quyền micro trên trình duyệt rồi thử lại.')
+        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          onError?.('Không tìm thấy thiết bị microphone trên máy.')
+        } else {
+          const msg = e instanceof Error ? e.message : String(e)
+          onError?.(`Không thể truy cập microphone: ${msg}`)
+        }
       }
     } finally {
       startingRef.current = false
@@ -255,8 +262,8 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
           alignItems: 'center',
           gap: 8,
           padding: '7px 10px',
-          background: '#FCEBEB',
-          border: '0.5px solid #F09595',
+          background: 'rgba(239,68,68,0.12)',
+          border: '0.5px solid rgba(239,68,68,0.4)',
           borderRadius: 9,
         }}
       >
@@ -274,7 +281,7 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
           style={{
             fontSize: 11,
             fontFamily: 'ui-monospace, Consolas, monospace',
-            color: '#A32D2D',
+            color: '#EF4444',
             fontWeight: 700,
             minWidth: 36,
           }}
@@ -316,9 +323,9 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
           style={{
             padding: '4px 8px',
             borderRadius: 6,
-            border: '0.5px solid #F09595',
-            background: 'white',
-            color: '#A32D2D',
+            border: '0.5px solid rgba(239,68,68,0.4)',
+            background: 'var(--sc-bg1)',
+            color: '#EF4444',
             fontSize: 10,
             cursor: 'pointer',
           }}

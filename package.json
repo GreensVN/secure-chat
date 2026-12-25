@@ -1,7 +1,7 @@
 {
   "name": "secure-chat",
   "private": true,
-  "version": "2.14.0",
+  "version": "2.15.0",
   "description": "End-to-End Encrypted Multi-Device Direct & Group Anonymous Browser Chat (ECDH P-256 + HKDF/PBKDF2-SHA-256 + AES-256-GCM + ECDSA + WSS Relay)",
   "type": "module",
   "scripts": {
