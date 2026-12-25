@@ -2,10 +2,10 @@ export type AppPhase = 'setup' | 'waiting' | 'ready'
 export type TabId = 'chat' | 'encrypt' | 'mitm' | 'log' | 'keys' | 'ai'
 export type LogType = 'error' | 'warning' | 'success' | 'info'
 export type ToastType = 'success' | 'error' | 'warning' | 'info'
-export type TransportMode = 'hybrid' | 'local'
+export type ChatMode = 'direct' | 'group'
 
 export interface TransportStatus {
-  state: 'connecting' | 'connected' | 'reconnecting' | 'local-only'
+  state: 'connecting' | 'connected' | 'reconnecting'
   brokerName: string
   detail: string
 }
@@ -31,7 +31,8 @@ export interface PeerInfo {
 export interface KeyEpochRecord {
   sharedKey: CryptoKey
   myECDSAPub: CryptoKey
-  peerECDSAPub: CryptoKey
+  peerECDSAPub?: CryptoKey
+  peerPubKeys?: Record<string, CryptoKey>
 }
 
 export interface SafetyNumberInfo {
@@ -132,6 +133,11 @@ export interface EmojiItem {
   k: string
 }
 
+export interface WrappedGroupShare {
+  iv: string
+  ct: string
+}
+
 export type BroadcastPacket =
   | {
       type: 'PRESENCE'
@@ -141,6 +147,7 @@ export type BroadcastPacket =
       fp: string
       sid: string
       room: string
+      chatMode?: ChatMode
     }
   | {
       type: 'MSG'
@@ -221,6 +228,16 @@ export type BroadcastPacket =
       sid: string
       keyEpoch: number
       sig?: string
+      room: string
+    }
+  | {
+      type: 'GROUP_KEY_ROTATE'
+      sender: string
+      senderEcdhPubHex: string
+      keyEpoch: number
+      sid: string
+      shares: Record<string, WrappedGroupShare>
+      sig: string
       room: string
     }
   | {

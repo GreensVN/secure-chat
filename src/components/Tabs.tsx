@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChatMessage, KeyBundle, KeyEpochRecord, LiveEncInfo, PeerInfo } from '../types'
+import type { ChatMessage, ChatMode, KeyBundle, KeyEpochRecord, LiveEncInfo, PeerInfo } from '../types'
 import { buildSignatureInput, decryptAES, tamperHex, verifyECDSA } from '../crypto'
 import { fmtBytes, fmtDur, isFilePayload, isImagePayload, isVoicePayload, safeStorageGet, safeStorageSet } from '../utils'
 import { Avatar } from './SharedUI'
@@ -7,13 +7,21 @@ import { Avatar } from './SharedUI'
 // ═══════════════════════════════════════════════════════════════
 // ENCRYPT VIEW
 // ═══════════════════════════════════════════════════════════════
-export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
+export function EncryptView({ liveEnc, chatMode = 'direct' }: { liveEnc: LiveEncInfo | null; chatMode?: ChatMode }) {
   const steps: Array<[string, string, string, string, string]> = [
-    ['1', 'ECDH + HKDF-SHA-256', 'Trao đổi khóa P-256 và dẫn xuất khóa phiên AES-256 bằng HKDF có salt phòng', '#B5D4F4', '#0C447C'],
+    [
+      '1',
+      chatMode === 'group' ? 'PBKDF2 / HKDF Group Key' : 'ECDH + HKDF-SHA-256',
+      chatMode === 'group'
+        ? 'Dẫn xuất khóa nhóm AES-256 (PBKDF2 100k vòng) & phân phối khóa xoay PFS qua ECDH từng thành viên'
+        : 'Trao đổi khóa P-256 và dẫn xuất khóa phiên AES-256 bằng HKDF có salt phòng',
+      '#B5D4F4',
+      '#0C447C',
+    ],
     ['2', 'IV & AAD Binding', 'Sinh 96-bit CSPRNG nonce + gắn AAD (Room | Sender | ID | Seq#)', '#C0DD97', '#27500A'],
     ['3', 'AES-256-GCM (AEAD)', 'Mã hóa đồng thời tạo 128-bit authentication tag bảo vệ ciphertext + AAD', '#9FE1CB', '#085041'],
     ['4', 'ECDSA Encrypt-then-Sign', 'Ký số P-256/SHA-256 trên (AAD ‖ IV ‖ Ciphertext) chống giả mạo', '#CECBF6', '#3C3489'],
-    ['5', 'Anti-Replay Check', 'Kiểm tra Seen-ID Set + Sequence # tăng đơn điệu + cửa sổ 120s', '#FAC775', '#854F0B'],
+    ['5', 'Anti-Replay Check', 'Kiểm tra Seen-ID Set + Sequence # tăng đơn điệu theo từng người gửi + cửa sổ 120s', '#FAC775', '#854F0B'],
     ['6', 'Verify & Decrypt', 'Xác minh chữ ký ECDSA trước khi giải mã AES-GCM + đối chiếu AAD', '#9FE1CB', '#085041'],
   ]
 
@@ -21,7 +29,7 @@ export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 }}>
         {[
-          ['🔑', 'ECDH + HKDF', 'NIST SP 800-56A', '#E6F1FB', '#0C447C', '#85B7EB'],
+          ['🔑', chatMode === 'group' ? 'PBKDF2 + ECDH' : 'ECDH + HKDF', chatMode === 'group' ? 'Group E2E + PFS' : 'NIST SP 800-56A', '#E6F1FB', '#0C447C', '#85B7EB'],
           ['🔒', 'AES-256-GCM', 'AEAD + AAD 128-bit', '#E1F5EE', '#0F6E56', '#5DCAA5'],
           ['✍', 'ECDSA P-256', 'Encrypt-then-Sign', '#EEEDFE', '#3C3489', '#AFA9EC'],
         ].map(([icon, title, sub, bg, fg, border]) => (
@@ -44,7 +52,7 @@ export function EncryptView({ liveEnc }: { liveEnc: LiveEncInfo | null }) {
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 10 }}>
-          Quy trình mã hóa End-to-End v2.7
+          Quy trình mã hóa End-to-End v2.8 ({chatMode === 'group' ? 'Chế độ Nhóm' : 'Chế độ 1-1'})
         </div>
         {steps.map(([n, name, desc, bg, fg], i) => (
           <div key={n} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: i < steps.length - 1 ? 8 : 0 }}>
@@ -157,6 +165,7 @@ export function MitmView({
   sharedKey,
   keyHistory,
   peerECDSAPub,
+  peerPubKeys,
   myECDSAPub,
   me,
   onSimulateReplay,
@@ -165,6 +174,7 @@ export function MitmView({
   sharedKey: CryptoKey | null
   keyHistory: Map<number, KeyEpochRecord>
   peerECDSAPub: CryptoKey | null
+  peerPubKeys?: Record<string, CryptoKey>
   myECDSAPub: CryptoKey | null
   me: string | null
   onSimulateReplay: (msg: ChatMessage) => void
@@ -178,7 +188,13 @@ export function MitmView({
   const simulateAttack = async (msg: ChatMessage) => {
     const epochRec = msg.keyEpoch != null ? keyHistory.get(msg.keyEpoch) : undefined
     const sk = epochRec?.sharedKey || sharedKey
-    const pubKey = msg.sender === me ? epochRec?.myECDSAPub || myECDSAPub : epochRec?.peerECDSAPub || peerECDSAPub
+    const pubKey =
+      msg.sender === me
+        ? epochRec?.myECDSAPub || myECDSAPub
+        : epochRec?.peerPubKeys?.[msg.sender] ||
+          peerPubKeys?.[msg.sender] ||
+          epochRec?.peerECDSAPub ||
+          peerECDSAPub
     if (!sk || !msg.ct || !msg.iv || !msg.sig || !msg.aad) return
 
     setLoading(true)
@@ -397,8 +413,10 @@ export function MitmView({
 // KEYS VIEW
 // ═══════════════════════════════════════════════════════════════
 export function KeysView({
+  chatMode,
   myKeys,
   peerInfo,
+  peers,
   onRotate,
   ready,
   rotations,
@@ -407,9 +425,12 @@ export function KeysView({
   autoRotateMins,
   onChangeAutoRotate,
   onShowFP,
+  onShowMembers,
 }: {
+  chatMode: ChatMode
   myKeys: KeyBundle | null
   peerInfo: PeerInfo | null
+  peers: PeerInfo[]
   onRotate: () => void
   ready: boolean
   rotations: number
@@ -418,6 +439,7 @@ export function KeysView({
   autoRotateMins: number
   onChangeAutoRotate: (mins: number) => void
   onShowFP: () => void
+  onShowMembers: () => void
 }) {
   if (!myKeys) {
     return (
@@ -427,12 +449,31 @@ export function KeysView({
     )
   }
 
+  const isGroup = chatMode === 'group'
   const securityItems: Array<[string, string, number]> = [
     ['Mã hóa AEAD + AAD', 'AES-256-GCM (128-bit auth tag + metadata AAD)', 100],
-    ['Trao đổi khóa & KDF', 'ECDH P-256 + HKDF-SHA-256 (NIST SP 800-56A)', 100],
+    [
+      'Trao đổi khóa & KDF',
+      isGroup ? 'PBKDF2-SHA-256 (100k) + ECDH Wrapped PFS' : 'ECDH P-256 + HKDF-SHA-256 (NIST SP 800-56A)',
+      100,
+    ],
     ['Chữ ký số', 'ECDSA P-256 / SHA-256 (Encrypt-then-Sign)', 100],
-    ['Xác minh danh tính (SAS)', peerVerified ? 'Đã xác minh Safety Number ✓' : 'Chưa xác minh thủ công (khuyến nghị)', peerVerified ? 100 : 70],
-    ['Perfect Forward Secrecy', rotations > 0 ? `Đã xoay khóa ${rotations} lần` : 'Sẵn sàng xoay khóa phiên', rotations > 0 ? 100 : 85],
+    isGroup
+      ? [
+          'Thành viên trực tuyến',
+          `${peers.length + 1} thành viên đang trong nhóm (xác thực ECDSA riêng từng người)`,
+          peers.length > 0 ? 100 : 85,
+        ]
+      : [
+          'Xác minh danh tính (SAS)',
+          peerVerified ? 'Đã xác minh Safety Number ✓' : 'Chưa xác minh thủ công (khuyến nghị)',
+          peerVerified ? 100 : 70,
+        ],
+    [
+      'Perfect Forward Secrecy',
+      rotations > 0 ? `Đã xoay khóa ${rotations} lần` : 'Sẵn sàng xoay khóa phiên',
+      rotations > 0 ? 100 : 85,
+    ],
     ['Anti-Replay & Ẩn danh', 'Monotonic Seq# + Seen-ID Set + Zero Server', 100],
   ]
   const totalScore = Math.round(securityItems.reduce((acc, x) => acc + x[2], 0) / securityItems.length)
@@ -441,16 +482,19 @@ export function KeysView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 8 }}>
-          Thông tin phiên bảo mật
+          Thông tin phiên bảo mật ({isGroup ? 'Chat Nhóm E2E' : 'Chat 1-1'})
         </div>
         {[
+          ['Chế độ phòng', isGroup ? '👥 Chat Nhóm E2E' : '💬 1-1 Riêng tư'],
           ['Agent ID (bạn)', myKeys.agentId],
-          ['Agent ID (đối phương)', peerInfo?.agentId || '—'],
+          isGroup
+            ? ['Thành viên trực tuyến', `${peers.length + 1} thành viên (${peers.length} người khác)`]
+            : ['Agent ID (đối phương)', peerInfo?.agentId || '—'],
           ['Session ID', myKeys.sid],
           ['Room Code', room || '—'],
-          ['Safety Number', peerVerified ? '✅ Đã xác minh' : '⏳ Chưa xác minh'],
+          ...(isGroup ? [] : [['Safety Number', peerVerified ? '✅ Đã xác minh' : '⏳ Chưa xác minh']]),
           ['Key Rotations (PFS)', `${rotations} lần`],
-          ['Key Derivation', 'ECDH P-256 → HKDF-SHA-256'],
+          ['Key Derivation', isGroup ? 'PBKDF2-SHA-256 → HKDF Group Epoch' : 'ECDH P-256 → HKDF-SHA-256'],
           ['Cipher Suite', 'AES-256-GCM (AEAD + AAD)'],
           ['Signature Scheme', 'ECDSA P-256 / SHA-256 (Encrypt-then-Sign)'],
         ].map(([k, v]) => (
@@ -481,28 +525,48 @@ export function KeysView({
         ))}
       </div>
 
-      <button
-        onClick={onShowFP}
-        style={{
-          padding: '10px',
-          borderRadius: 9,
-          border: `0.5px solid ${peerVerified ? '#5DCAA5' : '#85B7EB'}`,
-          background: peerVerified ? '#E1F5EE' : '#E6F1FB',
-          color: peerVerified ? '#0F6E56' : '#0C447C',
-          fontSize: 11.5,
-          fontWeight: 700,
-          cursor: 'pointer',
-        }}
-      >
-        {peerVerified ? '✅ Xem lại Safety Number đã xác minh' : '🔑 So sánh Safety Number để xác minh danh tính'}
-      </button>
+      {isGroup ? (
+        <button
+          onClick={onShowMembers}
+          style={{
+            padding: '10px',
+            borderRadius: 9,
+            border: '0.5px solid #5DCAA5',
+            background: '#E1F5EE',
+            color: '#0F6E56',
+            fontSize: 11.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          👥 Xem danh sách thành viên nhóm ({peers.length + 1}) & Fingerprint
+        </button>
+      ) : (
+        <button
+          onClick={onShowFP}
+          style={{
+            padding: '10px',
+            borderRadius: 9,
+            border: `0.5px solid ${peerVerified ? '#5DCAA5' : '#85B7EB'}`,
+            background: peerVerified ? '#E1F5EE' : '#E6F1FB',
+            color: peerVerified ? '#0F6E56' : '#0C447C',
+            fontSize: 11.5,
+            fontWeight: 700,
+            cursor: 'pointer',
+          }}
+        >
+          {peerVerified ? '✅ Xem lại Safety Number đã xác minh' : '🔑 So sánh Safety Number để xác minh danh tính'}
+        </button>
+      )}
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 5 }}>
           Perfect Forward Secrecy (PFS)
         </div>
         <div style={{ fontSize: 10.5, color: 'var(--sc-text2)', lineHeight: 1.65, marginBottom: 10 }}>
-          Tạo cặp khóa ECDH mới và nâng Key Epoch. Tin nhắn cũ vẫn được xác minh chữ ký nhờ lưu lịch sử Public Key theo Epoch, trong khi khóa phiên cũ bị loại bỏ.
+          {isGroup
+            ? 'Sinh khóa nhóm 256-bit ngẫu nhiên mới, bọc riêng bằng ECDH P-256 cho từng thành viên đang trực tuyến và ký xác thực ECDSA trước khi phân phối.'
+            : 'Tạo cặp khóa ECDH mới và nâng Key Epoch. Tin nhắn cũ vẫn được xác minh chữ ký nhờ lưu lịch sử Public Key theo Epoch, trong khi khóa phiên cũ bị loại bỏ.'}
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <button
@@ -520,7 +584,7 @@ export function KeysView({
               opacity: ready ? 1 : 0.5,
             }}
           >
-            🔄 Xoay khóa ngay
+            {isGroup ? '🔄 Xoay khóa nhóm ngay' : '🔄 Xoay khóa ngay'}
           </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
             <span style={{ fontSize: 10, color: 'var(--sc-text2)' }}>Tự động xoay:</span>
@@ -646,7 +710,7 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
 
   return [
     `📊 Tóm tắt cục bộ (100% Offline — không gửi dữ liệu lên đám mây):`,
-    `• Tổng tin nhắn: ${valid.length} (Bạn: ${myCount} · Đối phương: ${peerCount})`,
+    `• Tổng tin nhắn: ${valid.length} (Bạn: ${myCount} · Thành viên khác: ${peerCount})`,
     `• Media: ${images} ảnh · ${voices} thoại · ${files} tệp · ${links.size} liên kết`,
     `• Cảnh báo dữ liệu nhạy cảm: ${piiFlags.length ? `${piiFlags.length} mục phát hiện` : 'An toàn (0 mục)'}`,
     recentPreview ? `\n📝 Tin nhắn gần nhất:\n${recentPreview}` : '',

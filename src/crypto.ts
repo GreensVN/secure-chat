@@ -111,6 +111,62 @@ export const deriveSharedKey = async (
 }
 
 /**
+ * Group E2E key derivation (Epoch 0):
+ * PBKDF2-SHA-256 (100,000 iterations) from room code + optional group passphrase -> AES-256-GCM key.
+ */
+export const deriveGroupKey = async (
+  roomCode: string,
+  passphrase = '',
+): Promise<CryptoKey> => {
+  const secretMaterial = `${roomCode}::${passphrase.trim()}`
+  const baseKey = await crypto.subtle.importKey('raw', ENC.encode(secretMaterial), 'PBKDF2', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: ENC.encode(`SecureChat-v2.8-group-salt:${roomCode}`),
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+/**
+ * Group PFS key derivation (Epoch >= 1):
+ * HKDF-SHA-256 from freshly rotated 256-bit random epoch secret -> AES-256-GCM key.
+ */
+export const deriveGroupEpochKey = async (
+  secretHex: string,
+  roomCode: string,
+  epoch: number,
+): Promise<CryptoKey> => {
+  const hkdfKey = await crypto.subtle.importKey('raw', fromHex(secretHex), 'HKDF', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: ENC.encode(`SecureChat-group-epoch:${roomCode}:${epoch}`),
+      info: ENC.encode('SecureChat-Group-AES-256-GCM'),
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+export const buildGroupKeyRotateInput = (
+  room: string,
+  sender: string,
+  keyEpoch: number,
+  sid: string,
+  recipientIds: string[],
+): string => `GROUP_KEY_ROTATE|${room}|${sender}|${keyEpoch}|${sid}|${[...recipientIds].sort().join(',')}`
+
+/**
  * Computes a symmetric Shared Safety Number (SAS) identical on both peers' devices
  * by canonically sorting both ECDH and ECDSA public keys before hashing with SHA-256.
  */

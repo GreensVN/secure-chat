@@ -1,24 +1,24 @@
 import { useState } from 'react'
 import { genRoom, hashDecoyPhrase, normalizeRoomCode } from '../crypto'
 import { isValidRelayUrl } from '../transport'
-import type { TransportMode, TransportStatus } from '../types'
+import type { ChatMode, TransportStatus } from '../types'
 import { copyText, safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils'
 
 interface SetupScreenProps {
   initialRoom?: string
-  transportMode: TransportMode
-  onChangeTransportMode: (mode: TransportMode) => void
+  chatMode: ChatMode
+  onChangeChatMode: (mode: ChatMode) => void
   customBroker: string
   onChangeCustomBroker: (url: string) => void
-  onJoin: (roomCode: string) => void
+  onJoin: (roomCode: string, groupPassphrase?: string) => void
   darkMode: boolean
   onToggleDark: () => void
 }
 
 export function SetupScreen({
   initialRoom,
-  transportMode,
-  onChangeTransportMode,
+  chatMode,
+  onChangeChatMode,
   customBroker,
   onChangeCustomBroker,
   onJoin,
@@ -26,6 +26,7 @@ export function SetupScreen({
   onToggleDark,
 }: SetupScreenProps) {
   const [room, setRoom] = useState(() => (initialRoom ? normalizeRoomCode(initialRoom) : genRoom()))
+  const [groupPassphrase, setGroupPassphrase] = useState('')
   const [showDecoy, setShowDecoy] = useState(false)
   const [showNetSettings, setShowNetSettings] = useState(false)
   const [decoyPhrase, setDecoyPhrase] = useState('')
@@ -49,6 +50,11 @@ export function SetupScreen({
   const clearDecoy = () => {
     safeStorageRemove('sc-decoy-hash', true)
     setHasDecoy(false)
+  }
+
+  const triggerJoin = () => {
+    if (!room.trim() || !hasWebCrypto) return
+    onJoin(room.trim(), chatMode === 'group' ? groupPassphrase : undefined)
   }
 
   return (
@@ -103,7 +109,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.7</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.8</span>
         </div>
         <div
           style={{
@@ -114,7 +120,7 @@ export function SetupScreen({
             letterSpacing: '0.05em',
           }}
         >
-          ECDH P-256 · HKDF-SHA-256 · AES-256-GCM · ECDSA · MULTI-DEVICE
+          ECDH P-256 · HKDF · AES-256-GCM · ECDSA · DIRECT & GROUP E2E
         </div>
       </div>
 
@@ -133,7 +139,8 @@ export function SetupScreen({
             textAlign: 'center',
           }}
         >
-          📩 Bạn được mời vào phòng <strong>{normalizeRoomCode(initialRoom)}</strong> — nhấn nút bên dưới để tham gia ngay!
+          📩 Bạn được mời vào {chatMode === 'group' ? 'nhóm' : 'phòng'}{' '}
+          <strong>{normalizeRoomCode(initialRoom)}</strong> — nhấn nút bên dưới để tham gia ngay!
         </div>
       )}
 
@@ -179,13 +186,23 @@ export function SetupScreen({
           }}
         >
           <div style={{ fontSize: 10.5, color: '#0F6E56', lineHeight: 1.6 }}>
-            <strong>🌐 Kết nối đa thiết bị (Zero-Knowledge E2E):</strong>
-            <br />
-            Hỗ trợ chat giữa <strong>2 máy khác nhau</strong> qua mạng Internet (WSS Relay chỉ thấy dữ liệu đã mã hóa AES-256-GCM & mã phòng đã băm SHA-256).
+            {chatMode === 'group' ? (
+              <>
+                <strong>👥 Chat Nhóm E2E (Đa thiết bị):</strong>
+                <br />
+                Nhiều người cùng trò chuyện bảo mật qua Internet Relay. Mọi tin nhắn được mã hóa AES-256-GCM và ký số ECDSA P-256 riêng cho từng thành viên.
+              </>
+            ) : (
+              <>
+                <strong>💬 Chat 1-1 Riêng tư (Zero-Knowledge E2E):</strong>
+                <br />
+                Trao đổi khóa ECDH P-256 trực tiếp giữa 2 thiết bị, có mã xác minh Safety Number và tự động chặn thiết bị thứ 3.
+              </>
+            )}
           </div>
         </div>
 
-        {/* Transport Mode Selector */}
+        {/* Room Mode Selector */}
         <div>
           <div
             style={{
@@ -200,46 +217,44 @@ export function SetupScreen({
               alignItems: 'center',
             }}
           >
-            <span>Chế độ kết nối</span>
-            {transportMode === 'hybrid' && (
-              <button
-                onClick={() => setShowNetSettings((v) => !v)}
-                style={{
-                  fontSize: 9.5,
-                  color: '#1D9E75',
-                  border: 'none',
-                  background: 'none',
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                  padding: 0,
-                  textTransform: 'none',
-                  letterSpacing: 0,
-                }}
-              >
-                {showNetSettings ? 'Ẩn Relay' : '⚙️ Tùy chỉnh Relay'}
-              </button>
-            )}
+            <span>Chế độ phòng</span>
+            <button
+              onClick={() => setShowNetSettings((v) => !v)}
+              style={{
+                fontSize: 9.5,
+                color: '#1D9E75',
+                border: 'none',
+                background: 'none',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                padding: 0,
+                textTransform: 'none',
+                letterSpacing: 0,
+              }}
+            >
+              {showNetSettings ? 'Ẩn Relay' : '⚙️ Tùy chỉnh Relay'}
+            </button>
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             {(
               [
-                ['hybrid', '🌐 Đa thiết bị (Internet)'],
-                ['local', '💻 Chỉ cùng trình duyệt'],
-              ] as Array<[TransportMode, string]>
+                ['direct', '💬 1-1 Riêng tư'],
+                ['group', '👥 Chat Nhóm E2E'],
+              ] as Array<[ChatMode, string]>
             ).map(([m, label]) => (
               <button
                 key={m}
-                onClick={() => onChangeTransportMode(m)}
+                onClick={() => onChangeChatMode(m)}
                 style={{
                   flex: 1,
-                  padding: '7px 8px',
+                  padding: '8px 8px',
                   borderRadius: 8,
                   fontSize: 10.5,
-                  fontWeight: transportMode === m ? 700 : 500,
+                  fontWeight: chatMode === m ? 700 : 500,
                   cursor: 'pointer',
-                  border: `0.5px solid ${transportMode === m ? '#5DCAA5' : 'var(--sc-border1)'}`,
-                  background: transportMode === m ? '#E1F5EE' : 'var(--sc-bg1)',
-                  color: transportMode === m ? '#0F6E56' : 'var(--sc-text2)',
+                  border: `0.5px solid ${chatMode === m ? '#5DCAA5' : 'var(--sc-border1)'}`,
+                  background: chatMode === m ? '#E1F5EE' : 'var(--sc-bg1)',
+                  color: chatMode === m ? '#0F6E56' : 'var(--sc-text2)',
                 }}
               >
                 {label}
@@ -247,7 +262,7 @@ export function SetupScreen({
             ))}
           </div>
 
-          {transportMode === 'hybrid' && showNetSettings && (
+          {showNetSettings && (
             <div style={{ marginTop: 8 }}>
               <input
                 value={customBroker}
@@ -287,7 +302,7 @@ export function SetupScreen({
               justifyContent: 'space-between',
             }}
           >
-            <span>Mã phòng (tối đa 12 ký tự)</span>
+            <span>{chatMode === 'group' ? 'Mã nhóm (tối đa 12 ký tự)' : 'Mã phòng (tối đa 12 ký tự)'}</span>
             <span style={{ color: 'var(--sc-text3)' }}>{room.length}/12</span>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -295,7 +310,7 @@ export function SetupScreen({
               value={room}
               onChange={(e) => setRoom(normalizeRoomCode(e.target.value))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && room.trim() && hasWebCrypto) onJoin(room.trim())
+                if (e.key === 'Enter') triggerJoin()
               }}
               placeholder="VD: XKCD42"
               style={{
@@ -331,8 +346,47 @@ export function SetupScreen({
           </div>
         </div>
 
+        {chatMode === 'group' && (
+          <div>
+            <div
+              style={{
+                fontSize: 10,
+                color: 'var(--sc-text2)',
+                marginBottom: 5,
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+                fontWeight: 600,
+              }}
+            >
+              Mật khẩu nhóm (tùy chọn)
+            </div>
+            <input
+              type="password"
+              value={groupPassphrase}
+              onChange={(e) => setGroupPassphrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') triggerJoin()
+              }}
+              placeholder="Để trống hoặc nhập mật khẩu chung…"
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                borderRadius: 8,
+                fontSize: 12,
+                border: '0.5px solid var(--sc-border1)',
+                background: 'var(--sc-bg1)',
+                color: 'var(--sc-text1)',
+                outline: 'none',
+              }}
+            />
+            <div style={{ fontSize: 9.5, color: 'var(--sc-text3)', marginTop: 4 }}>
+              Mọi thành viên phải nhập cùng mã nhóm (và cùng mật khẩu nếu có) để giải mã.
+            </div>
+          </div>
+        )}
+
         <button
-          onClick={() => room.trim() && hasWebCrypto && onJoin(room.trim())}
+          onClick={triggerJoin}
           disabled={!room.trim() || !hasWebCrypto}
           style={{
             padding: '11px',
@@ -347,7 +401,7 @@ export function SetupScreen({
             transition: 'all 0.2s',
           }}
         >
-          🔐 Tham gia kênh bảo mật
+          {chatMode === 'group' ? '👥 Tham gia nhóm bảo mật' : '🔐 Tham gia kênh 1-1 bảo mật'}
         </button>
 
         {/* Plausible Deniability */}
@@ -466,13 +520,27 @@ export function SetupScreen({
         }}
       >
         <div style={{ fontSize: 10.5, color: '#0C447C', lineHeight: 1.65 }}>
-          <strong>📖 Cách kết nối 2 máy khác nhau:</strong>
-          <br />
-          1. Chọn <strong>Đa thiết bị (Internet)</strong> và nhấn <strong>Tham gia kênh</strong>
-          <br />
-          2. Trên máy thứ 2 (điện thoại / PC khác), mở cùng trang web HTTPS này và nhập <strong>cùng mã phòng</strong>
-          <br />
-          3. Hai máy sẽ tự trao đổi khóa ECDH & hiển thị <strong>Safety Number</strong> để xác minh!
+          {chatMode === 'group' ? (
+            <>
+              <strong>📖 Cách tạo & mời vào nhóm E2E:</strong>
+              <br />
+              1. Chọn <strong>Chat Nhóm E2E</strong>, đặt mã nhóm (và mật khẩu nếu cần) rồi nhấn <strong>Tham gia</strong>
+              <br />
+              2. Nhấn nút <strong>🔗 Chép link mời</strong> gửi cho các thành viên khác
+              <br />
+              3. Mọi người vào cùng mã nhóm là có thể chat ngay, hỗ trợ xoay khóa nhóm PFS!
+            </>
+          ) : (
+            <>
+              <strong>📖 Cách kết nối 1-1 trên 2 thiết bị:</strong>
+              <br />
+              1. Chọn <strong>1-1 Riêng tư</strong> và nhấn <strong>Tham gia kênh</strong>
+              <br />
+              2. Gửi <strong>mã phòng</strong> hoặc <strong>link mời</strong> cho đối phương mở trên máy khác
+              <br />
+              3. Hai máy tự trao đổi khóa ECDH & hiển thị <strong>Safety Number</strong> để xác minh!
+            </>
+          )}
         </div>
       </div>
 
@@ -530,6 +598,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
   const getInviteUrl = () => {
     const url = new URL(window.location.href)
     if (room) url.searchParams.set('room', room)
+    url.searchParams.delete('mode')
     return url.toString()
   }
 
@@ -550,15 +619,10 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
       .catch(() => undefined)
   }
 
-  const openSecondTab = () => {
-    window.open(getInviteUrl(), '_blank', 'noopener,noreferrer')
-  }
-
   const statusColors: Record<TransportStatus['state'], { bg: string; fg: string; border: string; icon: string }> = {
     connected: { bg: '#E1F5EE', fg: '#0F6E56', border: '#5DCAA5', icon: '🟢' },
     connecting: { bg: '#FAEEDA', fg: '#854F0B', border: '#EF9F27', icon: '🟡' },
     reconnecting: { bg: '#FCEBEB', fg: '#A32D2D', border: '#F09595', icon: '🔄' },
-    'local-only': { bg: '#E6F1FB', fg: '#0C447C', border: '#85B7EB', icon: '💻' },
   }
   const st = transportStatus ? statusColors[transportStatus.state] : statusColors.connecting
 
@@ -583,9 +647,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
           Đang chờ đối phương tham gia…
         </div>
         <div style={{ fontSize: 11, color: 'var(--sc-text3)' }}>
-          {transportStatus?.state === 'local-only'
-            ? 'Kết nối cục bộ qua BroadcastChannel API'
-            : 'Tự động phát tín hiệu ECDH qua Internet Relay (WSS) & Local'}
+          Tự động phát tín hiệu bắt tay ECDH qua Internet Relay (WSS)
         </div>
       </div>
 
@@ -653,7 +715,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
         <button
-          onClick={openSecondTab}
+          onClick={copyLink}
           style={{
             padding: '8px 16px',
             borderRadius: 8,
@@ -666,7 +728,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
             boxShadow: '0 2px 10px rgba(29,158,117,0.35)',
           }}
         >
-          🪟 Mở Tab thứ 2
+          {copied === 'link' ? '✓ Đã sao chép link mời' : '🔗 Chép link mời'}
         </button>
         <button
           onClick={copyCode}
@@ -681,20 +743,6 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
           }}
         >
           {copied === 'code' ? '✓ Đã sao chép mã' : '📋 Chép mã phòng'}
-        </button>
-        <button
-          onClick={copyLink}
-          style={{
-            padding: '8px 14px',
-            borderRadius: 8,
-            border: '0.5px solid var(--sc-border1)',
-            background: copied === 'link' ? '#E1F5EE' : 'var(--sc-bg2)',
-            cursor: 'pointer',
-            fontSize: 11,
-            color: copied === 'link' ? '#0F6E56' : 'var(--sc-text2)',
-          }}
-        >
-          {copied === 'link' ? '✓ Đã chép link' : '🔗 Chép link mời'}
         </button>
         {canNativeShare && (
           <button
@@ -714,7 +762,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
         )}
       </div>
 
-      {isLocalhost && transportStatus?.state !== 'local-only' && (
+      {isLocalhost && (
         <div
           style={{
             maxWidth: 380,
@@ -727,7 +775,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
             lineHeight: 1.55,
           }}
         >
-          💡 <strong>Mẹo dùng 2 máy:</strong> Trình duyệt yêu cầu <strong>HTTPS</strong> cho WebCrypto khi mở từ máy khác. Hãy deploy lên <strong>GitHub Pages</strong> hoặc <strong>Vercel</strong> rồi mở cùng link trên 2 máy và nhập mã <strong>{room}</strong>!
+          💡 <strong>Mẹo dùng 2 máy:</strong> Trình duyệt yêu cầu <strong>HTTPS</strong> cho WebCrypto khi mở từ máy khác. Hãy mở trang web HTTPS đã deploy rồi nhập cùng mã <strong>{room}</strong>!
         </div>
       )}
 

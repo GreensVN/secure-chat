@@ -31,36 +31,56 @@ export function Avatar({ agentId, size = 28 }: { agentId?: string | null; size?:
   )
 }
 
-export function TypingIndicator({ agentId }: { agentId: string }) {
+export function TypingIndicator({ agentIds }: { agentIds: string[] }) {
+  if (!agentIds.length) return null
+  const shown = agentIds.slice(0, 3)
+  const label =
+    agentIds.length === 1
+      ? `${agentIds[0]} đang nhập`
+      : agentIds.length === 2
+        ? `${agentIds[0]}, ${agentIds[1]} đang nhập`
+        : `${agentIds[0]} và ${agentIds.length - 1} người khác đang nhập`
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', animation: 'scFadeIn 0.18s ease' }}>
-      <Avatar agentId={agentId} size={24} />
+      <div style={{ display: 'flex', alignItems: 'center' }}>
+        {shown.map((id, idx) => (
+          <div key={id} style={{ marginLeft: idx === 0 ? 0 : -8, zIndex: shown.length - idx }}>
+            <Avatar agentId={id} size={24} />
+          </div>
+        ))}
+      </div>
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 4,
+          gap: 6,
           background: 'var(--sc-bubble-in)',
           border: '0.5px solid var(--sc-border1)',
           borderRadius: 16,
           borderBottomLeftRadius: 5,
-          padding: '8px 12px',
+          padding: '7px 12px',
           boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
         }}
       >
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            style={{
-              width: 5.5,
-              height: 5.5,
-              borderRadius: '50%',
-              background: 'var(--sc-accent)',
-              opacity: 0.8,
-              animation: `scTyping 1s ease-in-out ${i * 0.15}s infinite`,
-            }}
-          />
-        ))}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              style={{
+                width: 5.5,
+                height: 5.5,
+                borderRadius: '50%',
+                background: 'var(--sc-accent)',
+                opacity: 0.8,
+                animation: `scTyping 1s ease-in-out ${i * 0.15}s infinite`,
+              }}
+            />
+          ))}
+        </div>
+        {agentIds.length > 1 && (
+          <span style={{ fontSize: 10, color: 'var(--sc-text3)', marginLeft: 2 }}>{label}</span>
+        )}
       </div>
     </div>
   )

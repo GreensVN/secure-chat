@@ -1,4 +1,4 @@
-import type { BroadcastPacket, TransportMode, TransportStatus } from './types'
+import type { BroadcastPacket, TransportStatus } from './types'
 import { genId } from './crypto'
 
 const bytesToHex = (buf: ArrayBuffer): string =>
@@ -171,7 +171,7 @@ export const computeTopicHash = async (roomCode: string): Promise<string> => {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// HYBRID TRANSPORT: INTERNET RELAY (MQTT over WSS) + LOCAL TAB
+// HYBRID TRANSPORT: INTERNET RELAY (MQTT over WSS) + LOCAL SYNC
 // ═══════════════════════════════════════════════════════════════
 interface ChunkBuffer {
   chunks: Array<string | null>
@@ -187,7 +187,6 @@ export interface SecureTransportCallbacks {
 
 export class SecureTransport {
   private readonly roomCode: string
-  private readonly mode: TransportMode
   private readonly brokers: BrokerEndpoint[]
   private readonly callbacks: SecureTransportCallbacks
   private readonly transportId: string
@@ -217,12 +216,10 @@ export class SecureTransport {
 
   constructor(
     roomCode: string,
-    mode: TransportMode,
     callbacks: SecureTransportCallbacks,
     customBrokerUrl?: string,
   ) {
     this.roomCode = roomCode
-    this.mode = mode
     this.callbacks = callbacks
     this.transportId = `tr_${genId()}`
     const trimmed = customBrokerUrl?.trim() || ''
@@ -235,7 +232,7 @@ export class SecureTransport {
     this.topic = await computeTopicHash(this.roomCode)
     if (this.closed) return
 
-    // 1. Always start local BroadcastChannel for instant same-browser tab sync
+    // 1. Background local BroadcastChannel for instant same-browser sync
     try {
       this.bc = new BroadcastChannel(`securechat-v2-${this.roomCode}`)
       this.bc.onmessage = (e: MessageEvent<RawWireMessage | BroadcastPacket>) => {
@@ -259,15 +256,6 @@ export class SecureTransport {
         }
       }
     }, 15_000)
-
-    if (this.mode === 'local') {
-      this.callbacks.onStatus({
-        state: 'local-only',
-        brokerName: 'Local Tab',
-        detail: 'Chỉ kết nối giữa các tab trên cùng trình duyệt',
-      })
-      return
-    }
 
     // Reconnect immediately when device switches Wi-Fi/4G or regains network
     this.onlineHandler = () => {
@@ -382,7 +370,6 @@ export class SecureTransport {
     while (this.rxBuf.length >= 2) {
       const varInt = decodeVarInt(this.rxBuf, 1)
       if (!varInt) {
-        // Malformed 4-byte continuation VarInt — drop connection and failover
         if (this.rxBuf.length >= 5) {
           this.rxBuf = new Uint8Array(0)
           try {
@@ -405,7 +392,6 @@ export class SecureTransport {
   private handleMqttPacket(packet: Uint8Array): void {
     const packetType = packet[0] & 0xf0
 
-    // Any incoming MQTT packet proves the connection is alive
     if (this.pongTimer) {
       clearTimeout(this.pongTimer)
       this.pongTimer = null
@@ -440,14 +426,13 @@ export class SecureTransport {
       this.callbacks.onStatus({
         state: 'connected',
         brokerName: broker.name,
-        detail: `Internet Relay (${broker.name}) + Local`,
+        detail: `Internet Relay (${broker.name})`,
       })
 
       if (this.pingTimer) clearInterval(this.pingTimer)
       this.pingTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(buildPingReqPacket())
-          // Watchdog: if broker does not reply with PINGRESP within 10s, force failover
           if (this.pongTimer) clearTimeout(this.pongTimer)
           const activeWs = this.ws
           this.pongTimer = setTimeout(() => {
@@ -462,7 +447,6 @@ export class SecureTransport {
         }
       }, PING_INTERVAL_MS)
 
-      // Flush any queued messages
       while (this.pendingQueue.length > 0) {
         const msgStr = this.pendingQueue.shift()
         if (msgStr) this.publishRawString(msgStr)
@@ -489,7 +473,6 @@ export class SecureTransport {
     if (!msg || typeof msg !== 'object') return
     if (msg._sid === this.transportId) return
 
-    // Handle chunked large payloads
     if ('_chunk' in msg && msg._chunk) {
       if (msg._n <= 0 || msg._n > 1000 || msg._i < 0 || msg._i >= msg._n) return
       let buf = this.chunkBuffers.get(msg._cid)
@@ -560,7 +543,7 @@ export class SecureTransport {
       _p: packet,
     }
 
-    // 1. Send locally via BroadcastChannel (no chunking needed)
+    // 1. Local sync
     if (this.bc) {
       try {
         this.bc.postMessage(env)
@@ -569,8 +552,7 @@ export class SecureTransport {
       }
     }
 
-    // 2. Send over Internet Relay (with automatic chunking if > 32 KB)
-    if (this.mode === 'local') return
+    // 2. Internet Relay (with automatic chunking if > 32 KB)
     const raw = JSON.stringify(env)
     if (raw.length <= CHUNK_SIZE) {
       this.publishRawString(raw)

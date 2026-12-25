@@ -237,12 +237,202 @@ export function FingerprintModal({
   )
 }
 
+interface MembersModalProps {
+  myKeys: KeyBundle | null
+  peers: PeerInfo[]
+  room: string | null
+  hasPassphrase: boolean
+  onCopyInvite: () => void
+  onClose: () => void
+}
+
+export function MembersModal({
+  myKeys,
+  peers,
+  room,
+  hasPassphrase,
+  onCopyInvite,
+  onClose,
+}: MembersModalProps) {
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 1000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'rgba(0,0,0,0.58)',
+        backdropFilter: 'blur(5px)',
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: 'var(--sc-bg1)',
+          border: '0.5px solid var(--sc-border1)',
+          borderRadius: 16,
+          padding: 22,
+          maxWidth: 440,
+          width: '92vw',
+          maxHeight: '86vh',
+          overflowY: 'auto',
+          boxShadow: '0 24px 64px rgba(0,0,0,0.38)',
+          animation: 'scFadeIn 0.2s ease',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--sc-text1)' }}>
+            👥 Thành viên nhóm ({peers.length + 1})
+          </div>
+          <button
+            onClick={onClose}
+            style={{
+              border: 'none',
+              background: 'none',
+              cursor: 'pointer',
+              fontSize: 18,
+              color: 'var(--sc-text3)',
+              width: 28,
+              height: 28,
+              borderRadius: '50%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div
+          style={{
+            fontSize: 10.5,
+            color: 'var(--sc-text2)',
+            lineHeight: 1.6,
+            marginBottom: 14,
+            background: 'var(--sc-bg2)',
+            padding: '9px 12px',
+            borderRadius: 9,
+            border: '0.5px solid var(--sc-border2)',
+          }}
+        >
+          Phòng nhóm <strong style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}>{room || '—'}</strong> ·{' '}
+          {hasPassphrase ? '🔐 Bảo vệ bằng mật khẩu nhóm (PBKDF2)' : '🔒 Mã hóa E2E AES-256-GCM + chữ ký ECDSA từng thành viên'}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+          {myKeys && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '9px 11px',
+                borderRadius: 10,
+                background: '#E6F1FB',
+                border: '0.5px solid #85B7EB',
+              }}
+            >
+              <Avatar agentId={myKeys.agentId} size={30} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0C447C', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}>{myKeys.agentId}</span>
+                  <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 6, background: 'rgba(12,68,124,0.12)' }}>
+                    Bạn
+                  </span>
+                </div>
+                <div style={{ fontSize: 9.5, fontFamily: 'ui-monospace, Consolas, monospace', color: '#0C447C', opacity: 0.8, marginTop: 2 }}>
+                  FP: {myKeys.fp}
+                </div>
+              </div>
+              <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#1D9E75' }} />
+            </div>
+          )}
+
+          {peers.map((p) => (
+            <div
+              key={p.agentId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '9px 11px',
+                borderRadius: 10,
+                background: 'var(--sc-bg2)',
+                border: '0.5px solid var(--sc-border1)',
+              }}
+            >
+              <Avatar agentId={p.agentId} size={30} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', fontFamily: 'ui-monospace, Consolas, monospace' }}>
+                  {p.agentId}
+                </div>
+                <div style={{ fontSize: 9.5, fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--sc-text3)', marginTop: 2 }}>
+                  FP: {p.fp}
+                </div>
+              </div>
+              <div
+                title="Đang trực tuyến"
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: '#1D9E75',
+                  boxShadow: '0 0 0 2px rgba(29,158,117,0.25)',
+                }}
+              />
+            </div>
+          ))}
+
+          {peers.length === 0 && (
+            <div
+              style={{
+                padding: '14px 12px',
+                borderRadius: 10,
+                textAlign: 'center',
+                fontSize: 11,
+                background: 'var(--sc-bg2)',
+                color: 'var(--sc-text3)',
+                border: '0.5px dashed var(--sc-border1)',
+              }}
+            >
+              Chưa có thành viên khác trực tuyến. Gửi link mời bên dưới để mọi người tham gia nhóm!
+            </div>
+          )}
+        </div>
+
+        <button
+          onClick={onCopyInvite}
+          style={{
+            width: '100%',
+            padding: '10px',
+            borderRadius: 9,
+            border: 'none',
+            background: 'linear-gradient(135deg,#1D9E75,#0A7055)',
+            color: 'white',
+            fontSize: 12,
+            fontWeight: 700,
+            cursor: 'pointer',
+            boxShadow: '0 2px 10px rgba(29,158,117,0.32)',
+          }}
+        >
+          🔗 Chép link mời vào nhóm
+        </button>
+      </div>
+    </div>
+  )
+}
+
 interface CryptoModalProps {
   msg: ChatMessage
   me: string | null
   keyHistory: Map<number, KeyEpochRecord>
   myECDSAPub: CryptoKey | null
   peerECDSAPub: CryptoKey | null
+  peerPubKeys?: Record<string, CryptoKey>
   onClose: () => void
 }
 
@@ -252,6 +442,7 @@ export function CryptoModal({
   keyHistory,
   myECDSAPub,
   peerECDSAPub,
+  peerPubKeys,
   onClose,
 }: CryptoModalProps) {
   const [verifyState, setVerifyState] = useState<'checking' | 'valid' | 'invalid'>('checking')
@@ -267,7 +458,10 @@ export function CryptoModal({
       const pubKey =
         msg.sender === me
           ? epochRec?.myECDSAPub || myECDSAPub
-          : epochRec?.peerECDSAPub || peerECDSAPub
+          : epochRec?.peerPubKeys?.[msg.sender] ||
+            peerPubKeys?.[msg.sender] ||
+            epochRec?.peerECDSAPub ||
+            peerECDSAPub
       if (!pubKey) {
         if (!cancelled) setVerifyState('invalid')
         return
@@ -279,7 +473,7 @@ export function CryptoModal({
     return () => {
       cancelled = true
     }
-  }, [msg, me, keyHistory, myECDSAPub, peerECDSAPub])
+  }, [msg, me, keyHistory, myECDSAPub, peerECDSAPub, peerPubKeys])
 
   const stateMap: Record<'checking' | 'valid' | 'invalid', [string, string, string]> = {
     checking: ['#E6F1FB', '#0C447C', '⏳ Đang xác minh chữ ký ECDSA (Encrypt-then-Sign)…'],
