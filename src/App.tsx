@@ -178,6 +178,7 @@ export default function App() {
   const typingTimersMapRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const lastPeerSeenRef = useRef<number>(0)
   const presenceBeaconRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const msgsRef = useRef<ChatMessage[]>(msgs)
   const meRef = useRef<string | null>(null)
   const roomRef = useRef<string | null>(null)
   const chatModeRef = useRef<ChatMode>(chatMode)
@@ -226,6 +227,7 @@ export default function App() {
   useEffect(() => { peerOnlineRef.current = peerOnline }, [peerOnline])
   useEffect(() => { soundOnRef.current = soundOn }, [soundOn])
   useEffect(() => { atBottomRef.current = atBottom }, [atBottom])
+  useEffect(() => { msgsRef.current = msgs }, [msgs])
 
   const handleChangeChatMode = useCallback((mode: ChatMode) => {
     setChatMode(mode)
@@ -722,6 +724,7 @@ export default function App() {
       setPeerVerified(false)
       setPhase('ready')
       peerSeqRef.current = -1
+      peerSeqMapRef.current.clear()
       seenMsgIdsRef.current.clear()
       if (soundOnRef.current) playConnect()
       const peerLabel = peerDisplay ? `${peerDisplay} (${data.agentId})` : data.agentId
@@ -880,6 +883,7 @@ export default function App() {
     lastPeerSeenRef,
     meRef,
     modeMismatchWarnedRef,
+    msgsRef,
     myKeysRef,
     mySeqRef,
     notifOnRef,
@@ -1042,7 +1046,6 @@ export default function App() {
         recordKeyEpoch(nextEpoch, newGroupKey, curKeys.ecdsa.publicKey, undefined, pubSnapshot)
         setSharedKey(newGroupKey)
         sharedKeyRef.current = newGroupKey
-        peerSeqMapRef.current.clear()
         mySeqRef.current = 0
         setSeqDisplay(0)
         setRotations((r) => r + 1)
@@ -1909,7 +1912,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.14 · Direct & Group E2E
+                SecureChat v2.15 · Direct & Group E2E
               </span>
             </div>
           </>
