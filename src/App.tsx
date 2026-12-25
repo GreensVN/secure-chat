@@ -97,10 +97,22 @@ const getInitialChatMode = (): ChatMode => {
     const m = params.get('mode')
     if (m === 'group') return 'group'
     if (m === 'direct') return 'direct'
+    if (params.has('room')) return 'direct'
   } catch {
     // Ignore URL errors
   }
   return safeStorageGet('sc-chat-mode') === 'group' ? 'group' : 'direct'
+}
+
+const getDateKey = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+const formatDateDivider = (d: Date): string => {
+  const now = new Date()
+  if (getDateKey(d) === getDateKey(now)) return 'Hôm nay'
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  if (getDateKey(d) === getDateKey(yesterday)) return 'Hôm qua'
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
 }
 
 const getInitialDarkMode = (): boolean => {
@@ -137,6 +149,9 @@ export default function App() {
   const [chatMode, setChatMode] = useState<ChatMode>(getInitialChatMode)
   const [hasGroupPassphrase, setHasGroupPassphrase] = useState(false)
   const [customBroker, setCustomBroker] = useState<string>(() => safeStorageGet('sc-custom-broker') || '')
+  const [displayName, setDisplayName] = useState<string>(() => (safeStorageGet('sc-display-name') || '').slice(0, 24))
+  const [editingMyName, setEditingMyName] = useState(false)
+  const [myNameDraft, setMyNameDraft] = useState('')
   const [transportStatus, setTransportStatus] = useState<TransportStatus | null>(null)
 
   const [myKeys, setMyKeys] = useState<KeyBundle | null>(null)
@@ -225,12 +240,18 @@ export default function App() {
   const peerInfoRef = useRef<PeerInfo | null>(null)
   const soundOnRef = useRef(soundOn)
 
+  const displayNameRef = useRef<string>(displayName)
+  const presenceBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const modeMismatchWarnedRef = useRef<Map<string, number>>(new Map())
+
   // Group mode refs
   const peersMapRef = useRef<Map<string, PeerInfo>>(new Map())
   const peerPubMapRef = useRef<Map<string, CryptoKey>>(new Map())
   const peerSeqMapRef = useRef<Map<string, number>>(new Map())
   const lastPeerSeenMapRef = useRef<Map<string, number>>(new Map())
   const knownPeerSidsRef = useRef<Map<string, number>>(new Map())
+  const currentGroupSecretHexRef = useRef<string | null>(null)
+  const currentGroupRotSidRef = useRef<string | null>(null)
 
   const seenMsgIdsRef = useRef<Set<string>>(new Set())
   const mySeqRef = useRef(0)
@@ -263,6 +284,13 @@ export default function App() {
   const handleChangeCustomBroker = useCallback((url: string) => {
     setCustomBroker(url)
     safeStorageSet('sc-custom-broker', url)
+  }, [])
+
+  const handleChangeDisplayName = useCallback((name: string) => {
+    const clamped = name.slice(0, 24)
+    setDisplayName(clamped)
+    displayNameRef.current = clamped
+    safeStorageSet('sc-display-name', clamped.trim())
   }, [])
 
   const clearTypingTimers = useCallback(() => {
@@ -310,6 +338,7 @@ export default function App() {
           tr.send({
             type: 'PRESENCE',
             agentId: curKeys.agentId,
+            displayName: displayNameRef.current.trim() || undefined,
             ecdhPubHex: curKeys.ecdhPubHex,
             ecdsaPubHex: curKeys.ecdsaPubHex,
             fp: curKeys.fp,
@@ -325,6 +354,10 @@ export default function App() {
 
   const closeChannel = useCallback(() => {
     stopPresenceBeacon()
+    if (presenceBurstTimerRef.current) {
+      clearTimeout(presenceBurstTimerRef.current)
+      presenceBurstTimerRef.current = null
+    }
     if (transportRef.current) {
       try {
         if (meRef.current && roomRef.current) {
@@ -446,9 +479,10 @@ export default function App() {
   }, [unread])
 
   // Global self-destruct sweeper (runs even when Chat tab is not active)
+  const hasExpiringMsgs = useMemo(() => msgs.some((m) => !m.destroyed && Boolean(m.destructAt)), [msgs])
+
   useEffect(() => {
-    const hasExpiring = msgs.some((m) => !m.destroyed && m.destructAt)
-    if (!hasExpiring) return
+    if (!hasExpiringMsgs) return
     const id = setInterval(() => {
       const now = Date.now()
       setMsgs((prev) => {
@@ -464,7 +498,7 @@ export default function App() {
       })
     }, 500)
     return () => clearInterval(id)
-  }, [msgs])
+  }, [hasExpiringMsgs])
 
   const toggleDark = useCallback(() => {
     setDarkMode((d) => {
@@ -530,11 +564,15 @@ export default function App() {
           }
           if (timedOut.length > 0) {
             for (const aid of timedOut) {
+              const timedOutName = peersMapRef.current.get(aid)?.displayName
+              const label = timedOutName ? `${timedOutName} (${aid})` : aid
               peersMapRef.current.delete(aid)
               lastPeerSeenMapRef.current.delete(aid)
-              knownPeerSidsRef.current.delete(aid)
+              for (const k of Array.from(knownPeerSidsRef.current.keys())) {
+                if (k.startsWith(`${aid}:`)) knownPeerSidsRef.current.delete(k)
+              }
               removeTypingPeer(aid)
-              addLog('MEMBER_TIMEOUT', `${aid} mất tín hiệu (>25s)`, 'warning')
+              addLog('MEMBER_TIMEOUT', `${label} mất tín hiệu (>25s)`, 'warning')
             }
             syncPeersState()
           }
@@ -551,7 +589,7 @@ export default function App() {
 
         if (!peerOnlineRef.current) return
         if (lastPeerSeenRef.current > 0 && Date.now() - lastPeerSeenRef.current > 22_000) {
-          const pa = peerInfoRef.current?.agentId || 'Đối phương'
+          const pa = peerInfoRef.current?.displayName || peerInfoRef.current?.agentId || 'Đối phương'
           setPeerOnline(false)
           peerOnlineRef.current = false
           clearTypingTimers()
@@ -618,6 +656,7 @@ export default function App() {
     tr.send({
       type: 'PRESENCE',
       agentId: keys.agentId,
+      displayName: displayNameRef.current.trim() || undefined,
       ecdhPubHex: keys.ecdhPubHex,
       ecdsaPubHex: keys.ecdsaPubHex,
       fp: keys.fp,
@@ -633,12 +672,21 @@ export default function App() {
       keys: KeyBundle,
       roomCode: string,
     ) => {
-      if (peerSidRef.current === data.sid) return
+      const peerDisplay = data.displayName?.trim() || undefined
+      if (peerSidRef.current === data.sid) {
+        if (peerInfoRef.current && peerInfoRef.current.displayName !== peerDisplay) {
+          const updated: PeerInfo = { ...peerInfoRef.current, displayName: peerDisplay }
+          peerInfoRef.current = updated
+          setPeerInfo(updated)
+          addLog('NAME_UPDATED', `${data.agentId} đổi tên hiển thị thành "${peerDisplay || data.agentId}"`, 'info')
+        }
+        return
+      }
       peerSidRef.current = data.sid
       stopPresenceBeacon()
-
       const pInfo: PeerInfo = {
         agentId: data.agentId,
+        displayName: peerDisplay,
         ecdhPubHex: data.ecdhPubHex,
         ecdsaPubHex: data.ecdsaPubHex,
         fp: data.fp,
@@ -647,6 +695,7 @@ export default function App() {
       const sk = await deriveSharedKey(keys.ecdh.privateKey, data.ecdhPubHex, roomCode)
       const ecdsaPub = await importECDSAPubKey(data.ecdsaPubHex)
       keyEpochRef.current = 0
+      keyHistoryRef.current = new Map()
       recordKeyEpoch(0, sk, keys.ecdsa.publicKey, ecdsaPub)
       setPeerInfo(pInfo)
       peerInfoRef.current = pInfo
@@ -663,16 +712,17 @@ export default function App() {
       peerSeqRef.current = -1
       seenMsgIdsRef.current.clear()
       if (soundOnRef.current) playConnect()
-      addLog('PEER_CONNECTED', `${data.agentId} · FP: ${data.fp}`, 'success')
+      const peerLabel = peerDisplay ? `${peerDisplay} (${data.agentId})` : data.agentId
+      addLog('PEER_CONNECTED', `${peerLabel} · FP: ${data.fp}`, 'success')
       addLog('HKDF_DERIVED', `ECDH P-256 → HKDF-SHA-256 (salt=${roomCode}) ✓`, 'success')
       addLog('CHANNEL_READY', `AES-256-GCM AEAD+AAD active · Session ${keys.sid}`, 'success')
-      addToast(`🔐 ${data.agentId} đã kết nối!`, 'success')
+      addToast(`🔐 ${peerDisplay || data.agentId} đã kết nối!`, 'success')
       setMsgs((p) => [
         ...p,
         {
           id: genId(),
           sender: 'system',
-          plainText: `🔐 Kênh bảo mật E2E đã thiết lập với ${data.agentId} · Session ${keys.sid}`,
+          plainText: `🔐 Kênh bảo mật E2E đã thiết lập với ${peerLabel} · Session ${keys.sid}`,
           system: true,
           time: new Date(),
           reactions: {},
@@ -698,8 +748,10 @@ export default function App() {
       const isNewMember = !existing
       const sidChanged = existing?.sid !== data.sid
 
+      const peerDisplay = data.displayName?.trim() || undefined
       const pInfo: PeerInfo = {
         agentId: data.agentId,
+        displayName: peerDisplay,
         ecdhPubHex: data.ecdhPubHex,
         ecdsaPubHex: data.ecdsaPubHex,
         fp: data.fp,
@@ -736,15 +788,16 @@ export default function App() {
       }
 
       if (isNewMember) {
+        const peerLabel = peerDisplay ? `${peerDisplay} (${data.agentId})` : data.agentId
         if (soundOnRef.current) playConnect()
-        addLog('MEMBER_JOINED', `${data.agentId} tham gia nhóm · FP: ${data.fp}`, 'success')
-        addToast(`👥 ${data.agentId} đã tham gia nhóm!`, 'success')
+        addLog('MEMBER_JOINED', `${peerLabel} tham gia nhóm · FP: ${data.fp}`, 'success')
+        addToast(`👥 ${peerDisplay || data.agentId} đã tham gia nhóm!`, 'success')
         setMsgs((p) => [
           ...p,
           {
             id: genId(),
             sender: 'system',
-            plainText: `👥 ${data.agentId} đã tham gia nhóm (${peersMapRef.current.size + 1} thành viên)`,
+            plainText: `👥 ${peerLabel} đã tham gia nhóm (${peersMapRef.current.size + 1} thành viên)`,
             system: true,
             time: new Date(),
             reactions: {},
@@ -754,6 +807,41 @@ export default function App() {
             edited: false,
           },
         ])
+      }
+
+      // Auto-sync current PFS group epoch key to late-joiner or reconnecting member
+      const activeSecret = currentGroupSecretHexRef.current
+      if (curEpoch > 0 && activeSecret && (isNewMember || sidChanged)) {
+        const otherExistingIds = Array.from(peersMapRef.current.keys()).filter((id) => id !== data.agentId)
+        const leaderCandidates = [keys.agentId, ...otherExistingIds].sort()
+        if (leaderCandidates[0] === keys.agentId) {
+          try {
+            const syncSid = currentGroupRotSidRef.current || toHex(rng(6)).toUpperCase()
+            const pairwiseKey = await deriveSharedKey(keys.ecdh.privateKey, data.ecdhPubHex, roomCode)
+            const shareAad = `GROUP_SHARE|${roomCode}|${keys.agentId}|${data.agentId}|${curEpoch}|${syncSid}`
+            const { iv, ct } = await encryptAES(activeSecret, pairwiseKey, shareAad)
+            const shares: Record<string, WrappedGroupShare> = { [data.agentId]: { iv, ct } }
+            const sig = await signECDSA(
+              buildGroupKeyRotateInput(roomCode, keys.agentId, curEpoch, syncSid, [data.agentId]),
+              keys.ecdsa.privateKey,
+            )
+            tr.send({
+              type: 'GROUP_KEY_ROTATE',
+              sender: keys.agentId,
+              senderEcdhPubHex: keys.ecdhPubHex,
+              keyEpoch: curEpoch,
+              sid: syncSid,
+              shares,
+              sig,
+              room: roomCode,
+              isSync: true,
+            })
+            addLog('GROUP_KEY_SYNC', `Đã đồng bộ khóa PFS Epoch #${curEpoch} cho ${data.agentId}`, 'success')
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err)
+            addLog('GROUP_SYNC_FAIL', `Lỗi đồng bộ khóa PFS cho ${data.agentId}: ${errMsg}`, 'warning')
+          }
+        }
       }
     },
     [addLog, addToast, sendPresence, syncPeersState],
@@ -821,6 +909,9 @@ export default function App() {
       keyEpochRef.current = 0
       keyHistoryRef.current = new Map()
       setKeyHistory(new Map())
+      currentGroupSecretHexRef.current = null
+      currentGroupRotSidRef.current = null
+      modeMismatchWarnedRef.current.clear()
 
       addLog('AGENT_ID', `ID ẩn danh: ${keys.agentId}`, 'success')
       addLog('KEY_GEN_ECDH', `P-256 FP: ${keys.fp}`, 'success')
@@ -870,6 +961,14 @@ export default function App() {
             const curKeys = myKeysRef.current
             if (curKeys) {
               sendPresence(tr, curKeys, roomCode, mode)
+              if (presenceBurstTimerRef.current) clearTimeout(presenceBurstTimerRef.current)
+              presenceBurstTimerRef.current = setTimeout(() => {
+                presenceBurstTimerRef.current = null
+                const latestKeys = myKeysRef.current
+                if (latestKeys && transportRef.current === tr) {
+                  sendPresence(tr, latestKeys, roomCode, mode)
+                }
+              }, 900)
             }
           },
           onPacket: (data) => {
@@ -881,6 +980,25 @@ export default function App() {
 
               if (data.type === 'PRESENCE') {
                 if (data.agentId === curMe) return
+                if (data.chatMode && data.chatMode !== mode) {
+                  const nowTs = Date.now()
+                  const lastWarn = modeMismatchWarnedRef.current.get(data.agentId) || 0
+                  if (nowTs - lastWarn > 15_000) {
+                    modeMismatchWarnedRef.current.set(data.agentId, nowTs)
+                    const peerModeLabel = data.chatMode === 'group' ? 'Nhóm' : '1-1'
+                    const myModeLabel = mode === 'group' ? 'Nhóm' : '1-1'
+                    addLog(
+                      'MODE_MISMATCH',
+                      `${data.agentId} đang ở chế độ ${peerModeLabel}, còn bạn đang ở chế độ ${myModeLabel} — bỏ qua bắt tay`,
+                      'warning',
+                    )
+                    addToast(
+                      `⚠️ ${data.displayName?.trim() || data.agentId} đang ở chế độ ${peerModeLabel} (bạn đang ở ${myModeLabel}). Hãy dùng đúng link mời!`,
+                      'warning',
+                    )
+                  }
+                  return
+                }
                 if (mode === 'group') {
                   try {
                     await processGroupPresence(data, tr, curKeys, roomCode)
@@ -948,7 +1066,10 @@ export default function App() {
 
                 try {
                   if (!senderPub) {
-                    addLog('SIG_MISSING_KEY', `Chưa nhận khóa ECDSA của ${data.sender}, bỏ qua gói tin`, 'warning')
+                    addLog('SIG_MISSING_KEY', `Chưa nhận khóa ECDSA của ${data.sender}, đang gửi lại tín hiệu trao đổi khóa…`, 'warning')
+                    if (mode === 'group') {
+                      sendPresence(tr, curKeys, roomCode, 'group')
+                    }
                     return
                   }
                   const sigOk = await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, senderPub)
@@ -972,9 +1093,14 @@ export default function App() {
                     lastPeerSeenRef.current = Date.now()
                   }
                   const destructAt = data.destructSecs > 0 ? Date.now() + data.destructSecs * 1000 : null
+                  const senderDisplay =
+                    mode === 'group'
+                      ? peersMapRef.current.get(data.sender)?.displayName
+                      : peerInfoRef.current?.displayName
                   const msg: ChatMessage = {
                     id: data.id,
                     sender: data.sender,
+                    senderName: senderDisplay,
                     plainText,
                     iv: data.iv,
                     ct: data.ct,
@@ -1133,9 +1259,14 @@ export default function App() {
               if (data.type === 'DISCONNECT') {
                 if (data.agentId === curMe) return
                 if (mode === 'group') {
-                  if (!peersMapRef.current.has(data.agentId)) return
+                  const leavingPeer = peersMapRef.current.get(data.agentId)
+                  if (!leavingPeer) return
+                  const leftLabel = leavingPeer.displayName ? `${leavingPeer.displayName} (${data.agentId})` : data.agentId
                   peersMapRef.current.delete(data.agentId)
                   lastPeerSeenMapRef.current.delete(data.agentId)
+                  for (const k of Array.from(knownPeerSidsRef.current.keys())) {
+                    if (k.startsWith(`${data.agentId}:`)) knownPeerSidsRef.current.delete(k)
+                  }
                   removeTypingPeer(data.agentId)
                   syncPeersState()
                   setMsgs((p) => [
@@ -1143,7 +1274,7 @@ export default function App() {
                     {
                       id: genId(),
                       sender: 'system',
-                      plainText: `👋 ${data.agentId} đã rời nhóm (${peersMapRef.current.size + 1} thành viên)`,
+                      plainText: `👋 ${leftLabel} đã rời nhóm (${peersMapRef.current.size + 1} thành viên)`,
                       system: true,
                       time: new Date(),
                       reactions: {},
@@ -1153,13 +1284,13 @@ export default function App() {
                       edited: false,
                     },
                   ])
-                  addLog('MEMBER_LEFT', `${data.agentId} đã rời nhóm`, 'warning')
-                  addToast(`👋 ${data.agentId} đã rời nhóm`, 'info')
+                  addLog('MEMBER_LEFT', `${leftLabel} đã rời nhóm`, 'warning')
+                  addToast(`👋 ${leavingPeer.displayName || data.agentId} đã rời nhóm`, 'info')
                   return
                 }
 
                 if (peerInfoRef.current && data.agentId !== peerInfoRef.current.agentId) return
-                const pa = data.agentId || 'Đối phương'
+                const pa = peerInfoRef.current?.displayName || data.agentId || 'Đối phương'
                 setPeerOnline(false)
                 peerOnlineRef.current = false
                 clearTypingTimers()
@@ -1217,6 +1348,8 @@ export default function App() {
                   const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
                   const newGroupKey = await deriveGroupEpochKey(secretHex, roomCode, nextEpoch)
 
+                  currentGroupSecretHexRef.current = secretHex
+                  currentGroupRotSidRef.current = data.sid
                   keyEpochRef.current = nextEpoch
                   const pubSnapshot = Object.fromEntries(peerPubMapRef.current.entries())
                   recordKeyEpoch(nextEpoch, newGroupKey, curKeys.ecdsa.publicKey, undefined, pubSnapshot)
@@ -1225,26 +1358,47 @@ export default function App() {
                   peerSeqMapRef.current.clear()
                   mySeqRef.current = 0
                   setSeqDisplay(0)
-                  setRotations((r) => r + 1)
+                  if (!data.isSync) setRotations((r) => r + 1)
                   lastPeerSeenMapRef.current.set(data.sender, Date.now())
 
-                  addLog('GROUP_KEY_ROTATION', `${data.sender} xoay khóa nhóm → Epoch #${nextEpoch}`, 'success')
-                  addToast(`🔄 ${data.sender} đã xoay khóa nhóm (Epoch #${nextEpoch})`, 'success')
-                  setMsgs((p) => [
-                    ...p,
-                    {
-                      id: genId(),
-                      sender: 'system',
-                      plainText: `🔄 ${data.sender} đã xoay khóa nhóm PFS · Epoch #${nextEpoch}`,
-                      system: true,
-                      time: new Date(),
-                      reactions: {},
-                      read: true,
-                      delivered: true,
-                      destroyed: false,
-                      edited: false,
-                    },
-                  ])
+                  const senderLabel = peersMapRef.current.get(data.sender)?.displayName || data.sender
+                  if (data.isSync) {
+                    addLog('GROUP_KEY_SYNC', `Đã đồng bộ khóa nhóm PFS từ ${senderLabel} → Epoch #${nextEpoch}`, 'success')
+                    addToast(`🔑 Đã đồng bộ khóa nhóm PFS (Epoch #${nextEpoch})`, 'success')
+                    setMsgs((p) => [
+                      ...p,
+                      {
+                        id: genId(),
+                        sender: 'system',
+                        plainText: `🔑 Đã đồng bộ khóa nhóm PFS · Epoch #${nextEpoch}`,
+                        system: true,
+                        time: new Date(),
+                        reactions: {},
+                        read: true,
+                        delivered: true,
+                        destroyed: false,
+                        edited: false,
+                      },
+                    ])
+                  } else {
+                    addLog('GROUP_KEY_ROTATION', `${senderLabel} xoay khóa nhóm → Epoch #${nextEpoch}`, 'success')
+                    addToast(`🔄 ${senderLabel} đã xoay khóa nhóm (Epoch #${nextEpoch})`, 'success')
+                    setMsgs((p) => [
+                      ...p,
+                      {
+                        id: genId(),
+                        sender: 'system',
+                        plainText: `🔄 ${senderLabel} đã xoay khóa nhóm PFS · Epoch #${nextEpoch}`,
+                        system: true,
+                        time: new Date(),
+                        reactions: {},
+                        read: true,
+                        delivered: true,
+                        destroyed: false,
+                        edited: false,
+                      },
+                    ])
+                  }
                 } catch (err) {
                   const errMsg = err instanceof Error ? err.message : String(err)
                   addLog('GROUP_ROTATE_FAIL', `Không thể giải mã khóa nhóm mới: ${errMsg}`, 'error')
@@ -1288,6 +1442,7 @@ export default function App() {
 
                   const updPeer: PeerInfo = {
                     agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
+                    displayName: peerInfoRef.current?.displayName,
                     ecdhPubHex: data.ecdhPubHex,
                     ecdsaPubHex: data.ecdsaPubHex,
                     fp: data.fp,
@@ -1396,6 +1551,9 @@ export default function App() {
     keyEpochRef.current = 0
     keyHistoryRef.current = new Map()
     setKeyHistory(new Map())
+    currentGroupSecretHexRef.current = null
+    currentGroupRotSidRef.current = null
+    modeMismatchWarnedRef.current.clear()
     setSeqDisplay(0)
     setDecoyMode(false)
     setHasGroupPassphrase(false)
@@ -1416,6 +1574,7 @@ export default function App() {
     peerOnlineRef.current = false
     setPeerVerified(false)
     setShowMembersModal(false)
+    setEditingMyName(false)
     setMsgs([])
     setLog([])
     setRotations(0)
@@ -1467,6 +1626,8 @@ export default function App() {
           curKeys.ecdsa.privateKey,
         )
 
+        currentGroupSecretHexRef.current = secretHex
+        currentGroupRotSidRef.current = rotSid
         keyEpochRef.current = nextEpoch
         const pubSnapshot = Object.fromEntries(peerPubMapRef.current.entries())
         recordKeyEpoch(nextEpoch, newGroupKey, curKeys.ecdsa.publicKey, undefined, pubSnapshot)
@@ -1729,6 +1890,7 @@ export default function App() {
         const msg: ChatMessage = {
           id: genId(),
           sender: me,
+          senderName: displayNameRef.current.trim() || undefined,
           plainText: rawText,
           sigOk: true,
           time: new Date(),
@@ -1757,11 +1919,23 @@ export default function App() {
         const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
 
         const replyPreview = replyTo
-          ? { id: replyTo.id, sender: replyTo.sender, text: summarizeMessageText(replyTo.plainText, 80) }
+          ? {
+              id: replyTo.id,
+              sender: replyTo.sender,
+              senderName:
+                replyTo.sender === me
+                  ? displayNameRef.current.trim() || undefined
+                  : replyTo.senderName ||
+                    (chatModeRef.current === 'group'
+                      ? peersMapRef.current.get(replyTo.sender)?.displayName
+                      : peerInfoRef.current?.displayName),
+              text: summarizeMessageText(replyTo.plainText, 80),
+            }
           : null
         const msg: ChatMessage = {
           id: msgId,
           sender: me,
+          senderName: displayNameRef.current.trim() || undefined,
           plainText: rawText,
           iv,
           ct,
@@ -1974,12 +2148,24 @@ export default function App() {
       }
 
       const replyPreview = curReply
-        ? { id: curReply.id, sender: curReply.sender, text: summarizeMessageText(curReply.plainText, 80) }
+        ? {
+            id: curReply.id,
+            sender: curReply.sender,
+            senderName:
+              curReply.sender === me
+                ? displayNameRef.current.trim() || undefined
+                : curReply.senderName ||
+                  (chatModeRef.current === 'group'
+                    ? peersMapRef.current.get(curReply.sender)?.displayName
+                    : peerInfoRef.current?.displayName),
+            text: summarizeMessageText(curReply.plainText, 80),
+          }
         : null
 
       const msg: ChatMessage = {
         id: msgId,
         sender: me,
+        senderName: displayNameRef.current.trim() || undefined,
         plainText: rawText,
         iv,
         ct,
@@ -2120,17 +2306,19 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.8',
+        version: 'SecureChat-2.10',
         chatMode: chatModeRef.current,
         session: myKeys.sid,
         room,
         exportedAt: new Date().toISOString(),
         agentId: myKeys.agentId,
+        displayName: displayNameRef.current.trim() || undefined,
         messages: msgs
           .filter((m) => !m.destroyed && !m.system)
           .map((m) => ({
             id: m.id,
             sender: m.sender,
+            senderName: m.senderName,
             text: summarizeMessageText(m.plainText, 4000),
             time: m.time,
             iv: m.iv,
@@ -2195,24 +2383,39 @@ export default function App() {
     }
   }, [])
 
+  const nameMap = useMemo(() => {
+    const map: Record<string, string> = {}
+    const myTrimmed = displayName.trim()
+    if (me && myTrimmed) map[me] = myTrimmed
+    if (peerInfo?.displayName) map[peerInfo.agentId] = peerInfo.displayName
+    for (const peer of peers) {
+      if (peer.displayName) map[peer.agentId] = peer.displayName
+    }
+    return map
+  }, [displayName, me, peerInfo, peers])
+
   const visible = useMemo(() => {
     let v = msgs.filter((m) => !m.destroyed)
     if (search.trim()) {
-      const q = search.toLowerCase()
-      v = v.filter((m) => m.system || summarizeMessageText(m.plainText, 4000).toLowerCase().includes(q))
+      const q = search.trim().toLowerCase()
+      v = v.filter((m) => {
+        if (m.system) return false
+        const senderLabel = (m.senderName || nameMap[m.sender] || m.sender).toLowerCase()
+        return (
+          summarizeMessageText(m.plainText, 4000).toLowerCase().includes(q) ||
+          senderLabel.includes(q) ||
+          m.sender.toLowerCase().includes(q)
+        )
+      })
     }
     return v
-  }, [msgs, search])
+  }, [msgs, search, nameMap])
 
   const copyInviteLink = useCallback(() => {
     if (!room) return
     const url = new URL(window.location.href)
     url.searchParams.set('room', room)
-    if (chatModeRef.current === 'group') {
-      url.searchParams.set('mode', 'group')
-    } else {
-      url.searchParams.delete('mode')
-    }
+    url.searchParams.set('mode', chatModeRef.current === 'group' ? 'group' : 'direct')
     void copyText(url.toString())
     addToast(
       chatModeRef.current === 'group'
@@ -2221,6 +2424,25 @@ export default function App() {
       'success',
     )
   }, [room, addToast])
+
+  const copyRoomCode = useCallback(() => {
+    if (!room) return
+    void copyText(room)
+    addToast(`📋 Đã sao chép mã phòng ${room}`, 'success')
+  }, [room, addToast])
+
+  const saveLiveDisplayName = useCallback(() => {
+    const cleaned = myNameDraft.trim().slice(0, 24)
+    handleChangeDisplayName(cleaned)
+    setEditingMyName(false)
+    if (transportRef.current && myKeysRef.current && roomRef.current) {
+      sendPresence(transportRef.current, myKeysRef.current, roomRef.current, chatModeRef.current)
+    }
+    addToast(
+      cleaned ? `✏️ Đã đổi tên hiển thị thành "${cleaned}"` : '✏️ Đã quay lại dùng Agent-ID ẩn danh',
+      'success',
+    )
+  }, [myNameDraft, handleChangeDisplayName, sendPresence, addToast])
 
   const triggerRehandshake = useCallback(() => {
     const tr = transportRef.current
@@ -2331,6 +2553,7 @@ export default function App() {
       {showFPModal && phase === 'ready' && chatMode === 'direct' && (
         <FingerprintModal
           myKeys={myKeys}
+          myDisplayName={displayName.trim() || undefined}
           peerInfo={peerInfo}
           room={room}
           peerVerified={peerVerified}
@@ -2349,10 +2572,12 @@ export default function App() {
       {showMembersModal && phase === 'ready' && chatMode === 'group' && (
         <MembersModal
           myKeys={myKeys}
+          myDisplayName={displayName.trim() || undefined}
           peers={peers}
           room={room}
           hasPassphrase={hasGroupPassphrase}
           onCopyInvite={copyInviteLink}
+          onCopyCode={copyRoomCode}
           onClose={() => setShowMembersModal(false)}
         />
       )}
@@ -2428,6 +2653,8 @@ export default function App() {
             initialRoom={initialRoom}
             chatMode={chatMode}
             onChangeChatMode={handleChangeChatMode}
+            displayName={displayName}
+            onChangeDisplayName={handleChangeDisplayName}
             customBroker={customBroker}
             onChangeCustomBroker={handleChangeCustomBroker}
             onJoin={(code, pass) => void handleJoin(code, pass)}
@@ -2439,6 +2666,7 @@ export default function App() {
         {phase === 'waiting' && (
           <WaitingScreen
             myAgentId={me}
+            myDisplayName={displayName.trim() || undefined}
             room={room}
             transportStatus={transportStatus}
             onLeave={handleLeave}
@@ -2562,12 +2790,88 @@ export default function App() {
                       fontSize: 9.5,
                       color: 'var(--sc-text3)',
                       fontFamily: 'ui-monospace, Consolas, monospace',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
                       overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
                     }}
                   >
-                    {room} · {me}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {room} · {displayName.trim() ? `${displayName.trim()} (${me})` : me}
+                    </span>
+                    {!decoyMode && !editingMyName && (
+                      <button
+                        onClick={() => {
+                          setMyNameDraft(displayName)
+                          setEditingMyName(true)
+                        }}
+                        title="Đổi tên hiển thị ngay trong phiên"
+                        style={{
+                          border: 'none',
+                          background: 'none',
+                          color: 'var(--sc-text3)',
+                          cursor: 'pointer',
+                          fontSize: 9.5,
+                          padding: '0 2px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        ✏️
+                      </button>
+                    )}
+                    {!decoyMode && editingMyName && (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                        <input
+                          value={myNameDraft}
+                          onChange={(e) => setMyNameDraft(e.target.value.slice(0, 24))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') saveLiveDisplayName()
+                            if (e.key === 'Escape') setEditingMyName(false)
+                          }}
+                          autoFocus
+                          maxLength={24}
+                          placeholder="Tên hiển thị…"
+                          style={{
+                            width: 110,
+                            padding: '1px 5px',
+                            fontSize: 10,
+                            borderRadius: 4,
+                            border: '0.5px solid #1D9E75',
+                            background: 'var(--sc-bg1)',
+                            color: 'var(--sc-text1)',
+                            outline: 'none',
+                          }}
+                        />
+                        <button
+                          onClick={saveLiveDisplayName}
+                          style={{
+                            border: 'none',
+                            background: '#1D9E75',
+                            color: 'white',
+                            borderRadius: 4,
+                            fontSize: 9,
+                            padding: '1px 5px',
+                            cursor: 'pointer',
+                            fontWeight: 600,
+                          }}
+                        >
+                          Lưu
+                        </button>
+                        <button
+                          onClick={() => setEditingMyName(false)}
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            color: 'var(--sc-text3)',
+                            fontSize: 9.5,
+                            cursor: 'pointer',
+                            padding: '0 2px',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2623,16 +2927,20 @@ export default function App() {
                         cursor: 'pointer',
                       }}
                     >
-                      <Avatar agentId={peerAgentId} size={18} />
+                      <Avatar agentId={peerAgentId} displayName={peerInfo?.displayName} size={18} />
                       <span
                         style={{
                           fontSize: 10,
-                          fontFamily: 'ui-monospace, Consolas, monospace',
+                          fontFamily: peerInfo?.displayName ? 'var(--font-sans)' : 'ui-monospace, Consolas, monospace',
                           color: peerOnline ? '#0F6E56' : 'var(--sc-text3)',
                           fontWeight: 600,
+                          maxWidth: 120,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
                       >
-                        {peerAgentId.slice(0, 14)}
+                        {peerInfo?.displayName || peerAgentId.slice(0, 14)}
                       </span>
                       <div
                         style={{
@@ -2798,15 +3106,18 @@ export default function App() {
                       background: 'var(--sc-bg2)',
                       borderBottom: '0.5px solid var(--sc-border1)',
                       flexShrink: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
                     }}
                   >
                     <input
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       autoFocus
-                      placeholder="🔍 Tìm tin nhắn… (Esc để đóng)"
+                      placeholder="🔍 Tìm nội dung hoặc tên người gửi… (Esc để đóng)"
                       style={{
-                        width: '100%',
+                        flex: 1,
                         padding: '6px 10px',
                         fontSize: 12,
                         borderRadius: 7,
@@ -2816,6 +3127,37 @@ export default function App() {
                         outline: 'none',
                       }}
                     />
+                    {search.trim() && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color: visible.length > 0 ? '#0F6E56' : '#A32D2D',
+                          background: visible.length > 0 ? '#E1F5EE' : '#FCEBEB',
+                          padding: '3px 8px',
+                          borderRadius: 99,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {visible.length > 0 ? `${visible.length} kết quả` : 'Không tìm thấy'}
+                      </span>
+                    )}
+                    {search && (
+                      <button
+                        onClick={() => setSearch('')}
+                        title="Xóa từ khóa"
+                        style={{
+                          border: 'none',
+                          background: 'none',
+                          color: 'var(--sc-text3)',
+                          fontSize: 12,
+                          cursor: 'pointer',
+                          padding: '2px 4px',
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -2893,56 +3235,82 @@ export default function App() {
                     </div>
                   )}
                   {visible.map((msg, i) => {
+                    const prev = visible[i - 1]
+                    const curDate = new Date(msg.time)
+                    const showDateDivider = !prev || getDateKey(curDate) !== getDateKey(new Date(prev.time))
+                    const dateDividerEl = showDateDivider ? (
+                      <div style={{ display: 'flex', justifyContent: 'center', margin: '10px 0 8px' }}>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 600,
+                            color: 'var(--sc-text3)',
+                            background: 'var(--sc-bg3)',
+                            border: '0.5px solid var(--sc-border2)',
+                            padding: '2px 10px',
+                            borderRadius: 99,
+                          }}
+                        >
+                          {formatDateDivider(curDate)}
+                        </span>
+                      </div>
+                    ) : null
                     if (msg.system) {
                       return (
-                        <div key={msg.id} style={{ display: 'flex', justifyContent: 'center', margin: '7px 0' }}>
-                          <div
-                            style={{
-                              fontSize: 10,
-                              color: 'var(--sc-text3)',
-                              background: 'var(--sc-bg2)',
-                              padding: '3px 10px',
-                              borderRadius: 8,
-                              border: '0.5px solid var(--sc-border2)',
-                              animation: 'scFadeIn 0.2s ease',
-                            }}
-                          >
-                            {msg.plainText}
+                        <div key={msg.id}>
+                          {dateDividerEl}
+                          <div style={{ display: 'flex', justifyContent: 'center', margin: '7px 0' }}>
+                            <div
+                              style={{
+                                fontSize: 10,
+                                color: 'var(--sc-text3)',
+                                background: 'var(--sc-bg2)',
+                                padding: '3px 10px',
+                                borderRadius: 8,
+                                border: '0.5px solid var(--sc-border2)',
+                                animation: 'scFadeIn 0.2s ease',
+                              }}
+                            >
+                              {msg.plainText}
+                            </div>
                           </div>
                         </div>
                       )
                     }
-                    const prev = visible[i - 1]
                     const isGrouped = Boolean(
-                      prev &&
+                      !showDateDivider &&
+                        prev &&
                         !prev.system &&
                         prev.sender === msg.sender &&
-                        new Date(msg.time).getTime() - new Date(prev.time).getTime() < 120_000,
+                        curDate.getTime() - new Date(prev.time).getTime() < 120_000,
                     )
                     return (
-                      <Bubble
-                        key={msg.id}
-                        msg={msg}
-                        me={me}
-                        showRaw={showRaw}
-                        onReact={addReact}
-                        onDelete={delMsg}
-                        onDestroy={destroyMsg}
-                        onReply={setReplyTo}
-                        onShowCrypto={setCryptoMsg}
-                        onEdit={startEdit}
-                        onPin={togglePin}
-                        onZoomImage={(src, name) => setLightboxImg({ src, name })}
-                        onCopyToast={() => addToast('📋 Đã sao chép tin nhắn', 'info')}
-                        onJumpToMessage={jumpToMessage}
-                        isGrouped={isGrouped}
-                        highlighted={highlightedMsgId === msg.id}
-                        onRead={msg.sender !== me ? handleReadMsg : null}
-                      />
+                      <div key={msg.id}>
+                        {dateDividerEl}
+                        <Bubble
+                          msg={msg}
+                          me={me}
+                          nameMap={nameMap}
+                          showRaw={showRaw}
+                          onReact={addReact}
+                          onDelete={delMsg}
+                          onDestroy={destroyMsg}
+                          onReply={setReplyTo}
+                          onShowCrypto={setCryptoMsg}
+                          onEdit={startEdit}
+                          onPin={togglePin}
+                          onZoomImage={(src, name) => setLightboxImg({ src, name })}
+                          onCopyToast={() => addToast('📋 Đã sao chép tin nhắn', 'info')}
+                          onJumpToMessage={jumpToMessage}
+                          isGrouped={isGrouped}
+                          highlighted={highlightedMsgId === msg.id}
+                          onRead={msg.sender !== me ? handleReadMsg : null}
+                        />
+                      </div>
                     )
                   })}
 
-                  {typingPeers.length > 0 && <TypingIndicator agentIds={typingPeers} />}
+                  {typingPeers.length > 0 && <TypingIndicator agentIds={typingPeers} nameMap={nameMap} />}
                   <div style={{ height: 6 }} />
                 </div>
 
@@ -3075,7 +3443,7 @@ export default function App() {
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        ↩ {replyTo.sender}: {summarizeMessageText(replyTo.plainText, 60)}
+                        ↩ {replyTo.senderName || nameMap[replyTo.sender] || replyTo.sender}: {summarizeMessageText(replyTo.plainText, 60)}
                       </span>
                       <button
                         onClick={() => setReplyTo(null)}
@@ -3340,6 +3708,7 @@ export default function App() {
                   peerPubKeys={peerPubKeys}
                   myECDSAPub={myECDSAPub}
                   me={me}
+                  nameMap={nameMap}
                   onSimulateReplay={simulateReplay}
                 />
               </div>
@@ -3428,6 +3797,7 @@ export default function App() {
                 <KeysView
                   chatMode={chatMode}
                   myKeys={myKeys}
+                  myDisplayName={displayName.trim() || undefined}
                   peerInfo={peerInfo}
                   peers={peers}
                   onRotate={() => void rotateKeys()}
@@ -3459,7 +3829,7 @@ export default function App() {
                     🎭 Trợ lý AI không khả dụng trong chế độ Decoy
                   </div>
                 ) : (
-                  <AIView msgs={msgs} me={me} />
+                  <AIView msgs={msgs} me={me} nameMap={nameMap} />
                 )}
               </div>
             )}
@@ -3505,7 +3875,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.8 · Direct & Group E2E
+                SecureChat v2.10 · Direct & Group E2E
               </span>
             </div>
           </>
