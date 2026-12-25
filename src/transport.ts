@@ -286,6 +286,7 @@ export class SecureTransport {
     this.offlineHandler = () => {
       if (this.closed) return
       this.relayConnected = false
+      this.callbacks.onTransferProgress?.(null)
       const broker = this.brokers[this.brokerIdx % this.brokers.length]
       this.callbacks.onStatus({
         state: 'reconnecting',
@@ -616,7 +617,13 @@ export class SecureTransport {
 
   private enqueueTx(item: QueuedTxItem): void {
     if (this.txQueue.length >= MAX_PENDING_QUEUE) {
-      this.txQueue.shift()
+      const oldest = this.txQueue[0]
+      if (oldest?.progress?.id) {
+        const dropCid = oldest.progress.id
+        this.txQueue = this.txQueue.filter((q) => q.progress?.id !== dropCid)
+      } else {
+        this.txQueue.shift()
+      }
     }
     this.txQueue.push(item)
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.relayConnected) {
@@ -722,6 +729,9 @@ export class SecureTransport {
     }
     this.rxBuf = new Uint8Array(0)
     this.relayConnected = false
+    if (this.txQueue.some((q) => Boolean(q.progress)) || this.chunkBuffers.size > 0) {
+      this.callbacks.onTransferProgress?.(null)
+    }
   }
 
   close(): void {

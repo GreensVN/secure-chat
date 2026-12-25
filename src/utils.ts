@@ -176,7 +176,18 @@ export const toRelTime = (t: Date | string | number): string => {
   return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
 }
 
-export const isSafeUrl = (url: string): boolean => /^https?:\/\//i.test(url)
+const hasControlChars = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+export const isSafeUrl = (url: string): boolean => {
+  const trimmed = url.trim()
+  return /^https?:\/\/\S+$/i.test(trimmed) && !hasControlChars(trimmed)
+}
 
 export const isRasterImageFile = (file: File): boolean =>
   file.type.startsWith('image/') && file.type !== 'image/svg+xml'
@@ -304,13 +315,27 @@ export const dataUrlToBlob = (dataUrl: string): Blob | null => {
   }
 }
 
+export const sanitizeFilename = (name: string): string => {
+  let out = ''
+  for (const ch of name || '') {
+    const code = ch.charCodeAt(0)
+    if (code < 32 || code === 127 || '\\/:*?"<>|'.includes(ch)) {
+      out += '_'
+    } else {
+      out += ch
+    }
+  }
+  const cleaned = out.replace(/^\.+/, '').trim()
+  return cleaned.slice(0, 180) || 'securechat-file'
+}
+
 export const downloadDataUrl = (dataUrl: string, filename: string): boolean => {
   const blob = dataUrlToBlob(dataUrl)
   if (!blob) return false
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename || 'securechat-file'
+  a.download = sanitizeFilename(filename)
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
