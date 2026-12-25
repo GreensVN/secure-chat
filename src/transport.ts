@@ -270,7 +270,7 @@ export class SecureTransport {
           swept = true
         }
       }
-      if (swept && this.chunkBuffers.size === 0) {
+      if (swept && this.chunkBuffers.size === 0 && !this.activeMediaCid) {
         this.callbacks.onTransferProgress?.(null)
       }
     }, 15_000)
@@ -367,7 +367,15 @@ export class SecureTransport {
     ws.onopen = () => {
       if (this.closed || this.ws !== ws) return
       const clientId = `sc_${genId().slice(-14)}`
-      ws.send(buildConnectPacket(clientId))
+      try {
+        ws.send(buildConnectPacket(clientId))
+      } catch {
+        try {
+          ws.close()
+        } catch {
+          // Ignore
+        }
+      }
     }
 
     ws.onmessage = (ev: MessageEvent<ArrayBuffer | Blob>) => {
@@ -457,7 +465,15 @@ export class SecureTransport {
       const returnCode = packet[3] ?? 1
       if (returnCode === 0 && this.ws && this.ws.readyState === WebSocket.OPEN) {
         const pid = this.packetIdCounter++ & 0xffff
-        this.ws.send(buildSubscribePacket(pid || 1, this.topic))
+        try {
+          this.ws.send(buildSubscribePacket(pid || 1, this.topic))
+        } catch {
+          try {
+            this.ws.close()
+          } catch {
+            // Ignore
+          }
+        }
       } else {
         this.ws?.close()
       }
@@ -482,7 +498,16 @@ export class SecureTransport {
       if (this.pingTimer) clearInterval(this.pingTimer)
       this.pingTimer = setInterval(() => {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(buildPingReqPacket())
+          try {
+            this.ws.send(buildPingReqPacket())
+          } catch {
+            try {
+              this.ws.close()
+            } catch {
+              // Ignore
+            }
+            return
+          }
           if (this.pongTimer) clearTimeout(this.pongTimer)
           const activeWs = this.ws
           this.pongTimer = setTimeout(() => {
@@ -538,7 +563,9 @@ export class SecureTransport {
       if (buf.received === msg._n) {
         const fullJson = buf.chunks.join('')
         this.chunkBuffers.delete(msg._cid)
-        this.callbacks.onTransferProgress?.(null)
+        if (!this.activeMediaCid) {
+          this.callbacks.onTransferProgress?.(null)
+        }
         try {
           const assembled = JSON.parse(fullJson) as WireEnvelope
           this.deliverEnvelope(assembled)
@@ -661,6 +688,9 @@ export class SecureTransport {
     }
     this.activeMediaCid = null
     this.callbacks.onTransferProgress?.(null)
+    if (this.mediaTxQueue.length > 0 && this.relayConnected) {
+      this.scheduleTxDrain(CHUNK_PACE_MS)
+    }
     return true
   }
 

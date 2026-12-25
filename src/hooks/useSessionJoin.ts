@@ -56,6 +56,7 @@ export interface UseSessionJoinParams {
   lastPeerSeenRef: MutableRefObject<number>
   meRef: MutableRefObject<string | null>
   modeMismatchWarnedRef: MutableRefObject<Map<string, number>>
+  msgsRef: MutableRefObject<ChatMessage[]>
   myKeysRef: MutableRefObject<KeyBundle | null>
   mySeqRef: MutableRefObject<number>
   notifOnRef: MutableRefObject<boolean>
@@ -148,6 +149,7 @@ export function useSessionJoin(params: UseSessionJoinParams) {
     lastPeerSeenRef,
     meRef,
     modeMismatchWarnedRef,
+    msgsRef,
     myKeysRef,
     mySeqRef,
     notifOnRef,
@@ -315,6 +317,24 @@ export function useSessionJoin(params: UseSessionJoinParams) {
         allowQueueMissingKey = true,
       ) => {
         if (data.sender === curMe) return
+        if (activeMode === 'group' && data.keyEpoch > keyEpochRef.current) {
+          if (allowQueueMissingKey) {
+            const list = pendingGroupMsgsRef.current.get(data.sender) || []
+            if (!list.some((item) => item.packet.id === data.id)) {
+              const trimmed = list.filter((item) => Date.now() - item.queuedAt <= 30_000).slice(-19)
+              trimmed.push({ packet: data, queuedAt: Date.now() })
+              pendingGroupMsgsRef.current.set(data.sender, trimmed)
+            }
+            addLog(
+              'EPOCH_SYNC_WAIT',
+              `Tạm giữ tin Epoch#${data.keyEpoch} từ ${data.sender} trong khi chờ đồng bộ khóa nhóm…`,
+              'info',
+            )
+            sendPresence(activeTr, curKeys, activeRoom, 'group')
+          }
+          return
+        }
+
         const epochRec = keyHistoryRef.current.get(data.keyEpoch)
         const sk = epochRec?.sharedKey || sharedKeyRef.current
         const senderPub =
@@ -328,15 +348,22 @@ export function useSessionJoin(params: UseSessionJoinParams) {
           addToast('🚫 Phát hiện Replay Attack! Tin nhắn trùng lặp bị chặn.', 'error')
           return
         }
-        const lastSeq = activeMode === 'group' ? (peerSeqMapRef.current.get(data.sender) ?? -1) : peerSeqRef.current
+        const seqKey = `${data.sender}:${data.keyEpoch}`
+        const lastSeq = peerSeqMapRef.current.get(seqKey) ?? -1
         if (data.seq <= lastSeq) {
-          addLog('ANTI_REPLAY', `${data.sender}: Seq#${data.seq} ≤ Seq#${lastSeq} — bị chặn!`, 'error')
+          addLog('ANTI_REPLAY', `${data.sender} (Epoch#${data.keyEpoch}): Seq#${data.seq} ≤ Seq#${lastSeq} — bị chặn!`, 'error')
           addToast('🚫 Phát hiện Replay Attack (Seq không hợp lệ)!', 'error')
           return
         }
-        const msgAge = Date.now() - new Date(data.time).getTime()
-        if (msgAge > 120_000 || msgAge < -60_000) {
-          addLog('ANTI_REPLAY', `Timestamp ngoài cửa sổ cho phép (${Math.floor(msgAge / 1000)}s)!`, 'error')
+        const msgTimeMs = new Date(data.time).getTime()
+        const msgAge = Date.now() - msgTimeMs
+        const maxAllowedAgeMs = data.ct.length > 200_000 ? 300_000 : 120_000
+        if (Number.isNaN(msgAge) || msgAge > maxAllowedAgeMs || msgAge < -60_000) {
+          addLog(
+            'ANTI_REPLAY',
+            `Timestamp ngoài cửa sổ cho phép (${Number.isNaN(msgAge) ? 'NaN' : `${Math.floor(msgAge / 1000)}s`})!`,
+            'error',
+          )
           addToast('🚫 Tin nhắn ngoài cửa sổ thời gian — nghi ngờ Replay Attack!', 'error')
           return
         }
@@ -381,11 +408,13 @@ export function useSessionJoin(params: UseSessionJoinParams) {
             if (first) seenMsgIdsRef.current.delete(first)
           }
           seenMsgIdsRef.current.add(data.id)
+          peerSeqMapRef.current.set(seqKey, data.seq)
           if (activeMode === 'group') {
-            peerSeqMapRef.current.set(data.sender, data.seq)
             lastPeerSeenMapRef.current.set(data.sender, Date.now())
           } else {
-            peerSeqRef.current = data.seq
+            if (data.keyEpoch >= keyEpochRef.current) {
+              peerSeqRef.current = data.seq
+            }
             lastPeerSeenRef.current = Date.now()
           }
           const destructAt = data.destructSecs > 0 ? Date.now() + data.destructSecs * 1000 : null
@@ -449,6 +478,8 @@ export function useSessionJoin(params: UseSessionJoinParams) {
         }
       }
 
+      let packetChain = Promise.resolve()
+
       const tr = new SecureTransport(
         roomCode,
         {
@@ -478,389 +509,465 @@ export function useSessionJoin(params: UseSessionJoinParams) {
             }
           },
           onPacket: (data) => {
-            void (async () => {
-              if (!data || data.room !== roomCode) return
-              const curMe = meRef.current
-              const curKeys = myKeysRef.current
-              if (!curMe || !curKeys) return
+            packetChain = packetChain
+              .then(async () => {
+                if (!data || data.room !== roomCode) return
+                const curMe = meRef.current
+                const curKeys = myKeysRef.current
+                if (!curMe || !curKeys) return
 
-              if (data.type === 'PRESENCE') {
-                if (data.agentId === curMe) return
-                if (data.chatMode && data.chatMode !== mode) {
-                  const nowTs = Date.now()
-                  const lastWarn = modeMismatchWarnedRef.current.get(data.agentId) || 0
-                  if (nowTs - lastWarn > 15_000) {
-                    modeMismatchWarnedRef.current.set(data.agentId, nowTs)
-                    const peerModeLabel = data.chatMode === 'group' ? 'Nhóm' : '1-1'
-                    const myModeLabel = mode === 'group' ? 'Nhóm' : '1-1'
+                if (data.type === 'PRESENCE') {
+                  if (data.agentId === curMe) return
+                  if (data.chatMode && data.chatMode !== mode) {
+                    const nowTs = Date.now()
+                    const lastWarn = modeMismatchWarnedRef.current.get(data.agentId) || 0
+                    if (nowTs - lastWarn > 15_000) {
+                      modeMismatchWarnedRef.current.set(data.agentId, nowTs)
+                      const peerModeLabel = data.chatMode === 'group' ? 'Nhóm' : '1-1'
+                      const myModeLabel = mode === 'group' ? 'Nhóm' : '1-1'
+                      addLog(
+                        'MODE_MISMATCH',
+                        `${data.agentId} đang ở chế độ ${peerModeLabel}, còn bạn đang ở chế độ ${myModeLabel} — bỏ qua bắt tay`,
+                        'warning',
+                      )
+                      addToast(
+                        `⚠️ ${data.displayName?.trim() || data.agentId} đang ở chế độ ${peerModeLabel} (bạn đang ở ${myModeLabel}). Hãy dùng đúng link mời!`,
+                        'warning',
+                      )
+                    }
+                    return
+                  }
+                  if (mode === 'group') {
+                    try {
+                      await processGroupPresence(data, tr, curKeys, roomCode)
+                      const queued = pendingGroupMsgsRef.current.get(data.agentId)
+                      if (queued && queued.length > 0) {
+                        pendingGroupMsgsRef.current.delete(data.agentId)
+                        const fresh = queued
+                          .filter((entry) => Date.now() - entry.queuedAt <= 25_000)
+                          .sort((a, b) => a.packet.seq - b.packet.seq)
+                        for (const entry of fresh) {
+                          await handleIncomingMsg(entry.packet, tr, curMe, curKeys, roomCode, 'group', false)
+                        }
+                      }
+                    } catch (err) {
+                      const errMsg = err instanceof Error ? err.message : String(err)
+                      addLog('HANDSHAKE_FAIL', `Khóa công khai thành viên không hợp lệ: ${errMsg}`, 'error')
+                    }
+                    return
+                  }
+
+                  if (peerOnlineRef.current && peerSidRef.current && peerSidRef.current !== data.sid) {
                     addLog(
-                      'MODE_MISMATCH',
-                      `${data.agentId} đang ở chế độ ${peerModeLabel}, còn bạn đang ở chế độ ${myModeLabel} — bỏ qua bắt tay`,
+                      'PEER_CONFLICT',
+                      `Chặn thiết bị thứ 3 (${data.agentId}) vào cùng phòng 1-1 khi phiên đang hoạt động`,
                       'warning',
                     )
-                    addToast(
-                      `⚠️ ${data.displayName?.trim() || data.agentId} đang ở chế độ ${peerModeLabel} (bạn đang ở ${myModeLabel}). Hãy dùng đúng link mời!`,
-                      'warning',
-                    )
+                    addToast(`🛡️ Đã chặn thiết bị thứ 3 (${data.agentId}) vào cùng phòng 1-1!`, 'warning')
+                    return
+                  }
+                  lastPeerSeenRef.current = Date.now()
+                  sendPresence(tr, curKeys, roomCode, 'direct')
+                  try {
+                    await processPeerPresence(data, curKeys, roomCode)
+                  } catch (err) {
+                    const errMsg = err instanceof Error ? err.message : String(err)
+                    addLog('HANDSHAKE_FAIL', `Khóa công khai ECDH/ECDSA không hợp lệ: ${errMsg}`, 'error')
                   }
                   return
                 }
-                if (mode === 'group') {
+
+                if (data.type === 'MSG') {
+                  await handleIncomingMsg(data, tr, curMe, curKeys, roomCode, mode, true)
+                  return
+                }
+
+                if (data.type === 'EDIT') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+
+                  const targetMsg = msgsRef.current.find((m) => m.id === data.msgId)
+                  if (!targetMsg || targetMsg.sender !== data.sender || targetMsg.destroyed) return
+
+                  const expectedAad = buildAAD(roomCode, data.sender, data.msgId, targetMsg.seq ?? 0)
+                  if (data.aad !== expectedAad) {
+                    addLog('EDIT_AAD_MISMATCH', `Từ chối sửa tin ${data.msgId.slice(-6)} do AAD không khớp!`, 'error')
+                    addToast('🚨 Chặn bản sửa tin nhắn bị giả mạo AAD!', 'error')
+                    return
+                  }
+
+                  const epochRec = keyHistoryRef.current.get(data.keyEpoch)
+                  const sk = epochRec?.sharedKey || sharedKeyRef.current
+                  const senderPub =
+                    mode === 'group'
+                      ? epochRec?.peerPubKeys?.[data.sender] || peerPubMapRef.current.get(data.sender)
+                      : epochRec?.peerECDSAPub || peerECDSAPubRef.current
+                  if (!sk || !senderPub) return
+
                   try {
-                    await processGroupPresence(data, tr, curKeys, roomCode)
-                    const queued = pendingGroupMsgsRef.current.get(data.agentId)
-                    if (queued && queued.length > 0) {
-                      pendingGroupMsgsRef.current.delete(data.agentId)
-                      const fresh = queued
-                        .filter((entry) => Date.now() - entry.queuedAt <= 25_000)
+                    const sigOk = await verifyECDSA(buildSignatureInput(data.iv, data.ct, data.aad), data.sig, senderPub)
+                    if (!sigOk) {
+                      addLog('EDIT_SIG_INVALID', `Từ chối sửa tin ${data.msgId.slice(-6)} do chữ ký ECDSA sai!`, 'error')
+                      addToast('🚨 Chặn bản sửa tin nhắn có chữ ký không hợp lệ!', 'error')
+                      if (soundOnRef.current) playError()
+                      return
+                    }
+                    const updatedText = await decryptAES(data.iv, data.ct, sk, data.aad)
+                    setMsgs((p) =>
+                      p.map((m) =>
+                        m.id === data.msgId && m.sender === data.sender && !m.destroyed
+                          ? {
+                              ...m,
+                              plainText: updatedText,
+                              edited: true,
+                              iv: data.iv,
+                              ct: data.ct,
+                              sig: data.sig,
+                              aad: data.aad,
+                              keyEpoch: data.keyEpoch,
+                              sigOk,
+                            }
+                          : m,
+                      ),
+                    )
+                    addLog('MSG_EDIT_RX', `${data.sender} đã chỉnh sửa tin ${data.msgId.slice(-6)} ✓`, 'info')
+                  } catch (err) {
+                    const errMsg = err instanceof Error ? err.message : String(err)
+                    addLog('EDIT_DECRYPT_FAIL', `Lỗi giải mã bản chỉnh sửa: ${errMsg}`, 'error')
+                    if (soundOnRef.current) playError()
+                  }
+                  return
+                }
+
+                if (data.type === 'ACK') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+                  setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true } : m)))
+                  return
+                }
+
+                if (data.type === 'READ') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+                  setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true, read: true } : m)))
+                  return
+                }
+
+                if (data.type === 'TYPING') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+
+                  if (data.isTyping) {
+                    const prevTimer = typingTimersMapRef.current.get(data.sender)
+                    if (prevTimer) clearTimeout(prevTimer)
+                    setTypingPeers((prev) => (prev.includes(data.sender) ? prev : [...prev, data.sender]))
+                    const t = setTimeout(() => {
+                      typingTimersMapRef.current.delete(data.sender)
+                      setTypingPeers((prev) => prev.filter((id) => id !== data.sender))
+                    }, 4000)
+                    typingTimersMapRef.current.set(data.sender, t)
+                  } else {
+                    removeTypingPeer(data.sender)
+                  }
+                  return
+                }
+
+                if (data.type === 'REACT') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+                  setMsgs((p) =>
+                    p.map((m) =>
+                      m.id === data.msgId
+                        ? { ...m, reactions: toggleReactionMap(m.reactions, data.emoji, data.sender) }
+                        : m,
+                    ),
+                  )
+                  return
+                }
+
+                if (data.type === 'PIN') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+                  setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, pinned: data.pinned } : m)))
+                  return
+                }
+
+                if (data.type === 'DELETE') {
+                  if (data.sender !== curMe) {
+                    if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                    else lastPeerSeenRef.current = Date.now()
+                  }
+                  setMsgs((p) =>
+                    p.map((m) => (m.id === data.msgId && m.sender === data.sender ? scrubMessage(m) : m)),
+                  )
+                  return
+                }
+
+                if (data.type === 'DISCONNECT') {
+                  if (data.agentId === curMe) return
+                  if (mode === 'group') {
+                    const leavingPeer = peersMapRef.current.get(data.agentId)
+                    if (!leavingPeer) return
+                    const leftLabel = leavingPeer.displayName ? `${leavingPeer.displayName} (${data.agentId})` : data.agentId
+                    peersMapRef.current.delete(data.agentId)
+                    lastPeerSeenMapRef.current.delete(data.agentId)
+                    for (const k of Array.from(knownPeerSidsRef.current.keys())) {
+                      if (k.startsWith(`${data.agentId}:`)) knownPeerSidsRef.current.delete(k)
+                    }
+                    removeTypingPeer(data.agentId)
+                    syncPeersState()
+                    setMsgs((p) => [
+                      ...p,
+                      {
+                        id: genId(),
+                        sender: 'system',
+                        plainText: `👋 ${leftLabel} đã rời nhóm (${peersMapRef.current.size + 1} thành viên)`,
+                        system: true,
+                        time: new Date(),
+                        reactions: {},
+                        read: true,
+                        delivered: true,
+                        destroyed: false,
+                        edited: false,
+                      },
+                    ])
+                    addLog('MEMBER_LEFT', `${leftLabel} đã rời nhóm`, 'warning')
+                    addToast(`👋 ${leavingPeer.displayName || data.agentId} đã rời nhóm`, 'info')
+                    return
+                  }
+
+                  if (peerInfoRef.current && data.agentId !== peerInfoRef.current.agentId) return
+                  const pa = peerInfoRef.current?.displayName || data.agentId || 'Đối phương'
+                  setPeerOnline(false)
+                  peerOnlineRef.current = false
+                  clearTypingTimers()
+                  peerSidRef.current = null
+                  setMsgs((p) => [
+                    ...p,
+                    {
+                      id: genId(),
+                      sender: 'system',
+                      plainText: `⚠️ ${pa} đã ngắt kết nối`,
+                      system: true,
+                      time: new Date(),
+                      reactions: {},
+                      read: true,
+                      delivered: true,
+                      destroyed: false,
+                      edited: false,
+                    },
+                  ])
+                  addLog('PEER_DISCONNECTED', `${pa} đã rời phòng`, 'warning')
+                  addToast(`⚠️ ${pa} đã ngắt kết nối — đang chờ kết nối lại…`, 'warning')
+                  if (soundOnRef.current) playError()
+                  startPresenceBeacon(tr, roomCode, 'direct')
+                  return
+                }
+
+                if (data.type === 'GROUP_KEY_ROTATE' && mode === 'group') {
+                  if (data.sender === curMe) return
+                  if (data.keyEpoch <= keyEpochRef.current) return
+                  const myShare = data.shares[curMe]
+                  if (!myShare) return
+                  const senderPub = peerPubMapRef.current.get(data.sender)
+                  if (!senderPub) {
+                    addLog('GROUP_ROTATE_FAIL', `Không có khóa ECDSA của ${data.sender} để xác minh xoay khóa nhóm`, 'error')
+                    return
+                  }
+                  try {
+                    const sigInput = buildGroupKeyRotateInput(
+                      roomCode,
+                      data.sender,
+                      data.keyEpoch,
+                      data.sid,
+                      Object.keys(data.shares),
+                    )
+                    const ok = await verifyECDSA(sigInput, data.sig, senderPub)
+                    if (!ok) {
+                      addLog('GROUP_ROTATE_FAIL', `Từ chối xoay khóa nhóm từ ${data.sender} do chữ ký ECDSA sai!`, 'error')
+                      addToast('🚨 Chặn gói xoay khóa nhóm giả mạo!', 'error')
+                      if (soundOnRef.current) playError()
+                      return
+                    }
+                    const pairwiseKey = await deriveSharedKey(curKeys.ecdh.privateKey, data.senderEcdhPubHex, roomCode)
+                    const shareAad = `GROUP_SHARE|${roomCode}|${data.sender}|${curMe}|${data.keyEpoch}|${data.sid}`
+                    const secretHex = await decryptAES(myShare.iv, myShare.ct, pairwiseKey, shareAad)
+                    const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
+                    const newGroupKey = await deriveGroupEpochKey(secretHex, roomCode, nextEpoch)
+
+                    currentGroupSecretHexRef.current = secretHex
+                    currentGroupRotSidRef.current = data.sid
+                    keyEpochRef.current = nextEpoch
+                    const pubSnapshot = Object.fromEntries(peerPubMapRef.current.entries())
+                    recordKeyEpoch(nextEpoch, newGroupKey, curKeys.ecdsa.publicKey, undefined, pubSnapshot)
+                    setSharedKey(newGroupKey)
+                    sharedKeyRef.current = newGroupKey
+                    mySeqRef.current = 0
+                    setSeqDisplay(0)
+                    if (!data.isSync) setRotations((r) => r + 1)
+                    lastPeerSeenMapRef.current.set(data.sender, Date.now())
+
+                    const senderLabel = peersMapRef.current.get(data.sender)?.displayName || data.sender
+                    if (data.isSync) {
+                      addLog('GROUP_KEY_SYNC', `Đã đồng bộ khóa nhóm PFS từ ${senderLabel} → Epoch #${nextEpoch}`, 'success')
+                      addToast(`🔑 Đã đồng bộ khóa nhóm PFS (Epoch #${nextEpoch})`, 'success')
+                      setMsgs((p) => [
+                        ...p,
+                        {
+                          id: genId(),
+                          sender: 'system',
+                          plainText: `🔑 Đã đồng bộ khóa nhóm PFS · Epoch #${nextEpoch}`,
+                          system: true,
+                          time: new Date(),
+                          reactions: {},
+                          read: true,
+                          delivered: true,
+                          destroyed: false,
+                          edited: false,
+                        },
+                      ])
+                    } else {
+                      addLog('GROUP_KEY_ROTATION', `${senderLabel} xoay khóa nhóm → Epoch #${nextEpoch}`, 'success')
+                      addToast(`🔄 ${senderLabel} đã xoay khóa nhóm (Epoch #${nextEpoch})`, 'success')
+                      setMsgs((p) => [
+                        ...p,
+                        {
+                          id: genId(),
+                          sender: 'system',
+                          plainText: `🔄 ${senderLabel} đã xoay khóa nhóm PFS · Epoch #${nextEpoch}`,
+                          system: true,
+                          time: new Date(),
+                          reactions: {},
+                          read: true,
+                          delivered: true,
+                          destroyed: false,
+                          edited: false,
+                        },
+                      ])
+                    }
+
+                    // Flush any group messages queued while waiting for this epoch key
+                    for (const [queuedSender, queuedList] of Array.from(pendingGroupMsgsRef.current.entries())) {
+                      const ready = queuedList
+                        .filter((entry) => Date.now() - entry.queuedAt <= 30_000 && entry.packet.keyEpoch <= nextEpoch)
                         .sort((a, b) => a.packet.seq - b.packet.seq)
-                      for (const entry of fresh) {
+                      const remaining = queuedList.filter(
+                        (entry) => Date.now() - entry.queuedAt <= 30_000 && entry.packet.keyEpoch > nextEpoch,
+                      )
+                      if (remaining.length > 0) pendingGroupMsgsRef.current.set(queuedSender, remaining)
+                      else pendingGroupMsgsRef.current.delete(queuedSender)
+                      for (const entry of ready) {
                         await handleIncomingMsg(entry.packet, tr, curMe, curKeys, roomCode, 'group', false)
                       }
                     }
                   } catch (err) {
                     const errMsg = err instanceof Error ? err.message : String(err)
-                    addLog('HANDSHAKE_FAIL', `Khóa công khai thành viên không hợp lệ: ${errMsg}`, 'error')
+                    addLog('GROUP_ROTATE_FAIL', `Không thể giải mã khóa nhóm mới: ${errMsg}`, 'error')
                   }
                   return
                 }
 
-                if (peerOnlineRef.current && peerSidRef.current && peerSidRef.current !== data.sid) {
-                  addLog(
-                    'PEER_CONFLICT',
-                    `Chặn thiết bị thứ 3 (${data.agentId}) vào cùng phòng 1-1 khi phiên đang hoạt động`,
-                    'warning',
-                  )
-                  addToast(`🛡️ Đã chặn thiết bị thứ 3 (${data.agentId}) vào cùng phòng 1-1!`, 'warning')
+                if (data.type === 'KEY_ROTATE' && mode === 'direct') {
+                  if (data.sender === curMe) return
+                  if (peerInfoRef.current && data.sender !== peerInfoRef.current.agentId) return
+                  if (data.sid === peerSidRef.current || data.keyEpoch <= keyEpochRef.current) return
+                  try {
+                    if (peerECDSAPubRef.current) {
+                      if (!data.sig) {
+                        addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa không có chữ ký ECDSA!', 'error')
+                        addToast('🚨 Chặn yêu cầu xoay khóa thiếu chữ ký!', 'error')
+                        if (soundOnRef.current) playError()
+                        return
+                      }
+                      const rotInput = buildKeyRotateInput(
+                        roomCode,
+                        data.sender,
+                        data.ecdhPubHex,
+                        data.ecdsaPubHex,
+                        data.keyEpoch,
+                        data.sid,
+                      )
+                      const rotOk = await verifyECDSA(rotInput, data.sig, peerECDSAPubRef.current)
+                      if (!rotOk) {
+                        addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa do chữ ký ECDSA không hợp lệ!', 'error')
+                        addToast('🚨 Chặn yêu cầu xoay khóa giả mạo!', 'error')
+                        if (soundOnRef.current) playError()
+                        return
+                      }
+                    }
+                    const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
+                    const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
+                    const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
+                    keyEpochRef.current = nextEpoch
+                    recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
+
+                    const updPeer: PeerInfo = {
+                      agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
+                      displayName: peerInfoRef.current?.displayName,
+                      ecdhPubHex: data.ecdhPubHex,
+                      ecdsaPubHex: data.ecdsaPubHex,
+                      fp: data.fp,
+                      sid: data.sid,
+                    }
+                    setPeerInfo(updPeer)
+                    peerInfoRef.current = updPeer
+                    setSharedKey(newSk)
+                    sharedKeyRef.current = newSk
+                    setPeerECDSAPub(newPeerPub)
+                    peerECDSAPubRef.current = newPeerPub
+                    peerSidRef.current = data.sid
+                    peerSeqRef.current = -1
+                    lastPeerSeenRef.current = Date.now()
+                    setRotations((r) => r + 1)
+                    setPeerVerified(false)
+                    addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
+                    addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
+                    setMsgs((p) => [
+                      ...p,
+                      {
+                        id: genId(),
+                        sender: 'system',
+                        plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
+                        system: true,
+                        time: new Date(),
+                        reactions: {},
+                        read: true,
+                        delivered: true,
+                        destroyed: false,
+                        edited: false,
+                      },
+                    ])
+                  } catch (err) {
+                    const errMsg = err instanceof Error ? err.message : String(err)
+                    addLog('KEY_ROTATE_FAIL', `Lỗi xử lý xoay khóa: ${errMsg}`, 'error')
+                  }
                   return
                 }
-                lastPeerSeenRef.current = Date.now()
-                sendPresence(tr, curKeys, roomCode, 'direct')
-                try {
-                  await processPeerPresence(data, curKeys, roomCode)
-                } catch (err) {
-                  const errMsg = err instanceof Error ? err.message : String(err)
-                  addLog('HANDSHAKE_FAIL', `Khóa công khai ECDH/ECDSA không hợp lệ: ${errMsg}`, 'error')
-                }
-                return
-              }
 
-              if (data.type === 'MSG') {
-                await handleIncomingMsg(data, tr, curMe, curKeys, roomCode, mode, true)
-                return
-              }
-
-              if (data.type === 'ACK') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true } : m)))
-                return
-              }
-
-              if (data.type === 'READ') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, delivered: true, read: true } : m)))
-                return
-              }
-
-              if (data.type === 'TYPING') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-
-                if (data.isTyping) {
-                  const prevTimer = typingTimersMapRef.current.get(data.sender)
-                  if (prevTimer) clearTimeout(prevTimer)
-                  setTypingPeers((prev) => (prev.includes(data.sender) ? prev : [...prev, data.sender]))
-                  const t = setTimeout(() => {
-                    typingTimersMapRef.current.delete(data.sender)
-                    setTypingPeers((prev) => prev.filter((id) => id !== data.sender))
-                  }, 4000)
-                  typingTimersMapRef.current.set(data.sender, t)
-                } else {
-                  removeTypingPeer(data.sender)
-                }
-                return
-              }
-
-              if (data.type === 'REACT') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                setMsgs((p) =>
-                  p.map((m) =>
-                    m.id === data.msgId
-                      ? { ...m, reactions: toggleReactionMap(m.reactions, data.emoji, data.sender) }
-                      : m,
-                  ),
-                )
-                return
-              }
-
-              if (data.type === 'PIN') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                setMsgs((p) => p.map((m) => (m.id === data.msgId ? { ...m, pinned: data.pinned } : m)))
-                return
-              }
-
-              if (data.type === 'DELETE') {
-                if (data.sender !== curMe) {
+                if (data.type === 'PING') {
+                  if (data.sender === curMe) return
                   if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
                   else lastPeerSeenRef.current = Date.now()
-                }
-                setMsgs((p) =>
-                  p.map((m) => (m.id === data.msgId && m.sender === data.sender ? scrubMessage(m) : m)),
-                )
-                return
-              }
-
-              if (data.type === 'DISCONNECT') {
-                if (data.agentId === curMe) return
-                if (mode === 'group') {
-                  const leavingPeer = peersMapRef.current.get(data.agentId)
-                  if (!leavingPeer) return
-                  const leftLabel = leavingPeer.displayName ? `${leavingPeer.displayName} (${data.agentId})` : data.agentId
-                  peersMapRef.current.delete(data.agentId)
-                  lastPeerSeenMapRef.current.delete(data.agentId)
-                  for (const k of Array.from(knownPeerSidsRef.current.keys())) {
-                    if (k.startsWith(`${data.agentId}:`)) knownPeerSidsRef.current.delete(k)
-                  }
-                  removeTypingPeer(data.agentId)
-                  syncPeersState()
-                  setMsgs((p) => [
-                    ...p,
-                    {
-                      id: genId(),
-                      sender: 'system',
-                      plainText: `👋 ${leftLabel} đã rời nhóm (${peersMapRef.current.size + 1} thành viên)`,
-                      system: true,
-                      time: new Date(),
-                      reactions: {},
-                      read: true,
-                      delivered: true,
-                      destroyed: false,
-                      edited: false,
-                    },
-                  ])
-                  addLog('MEMBER_LEFT', `${leftLabel} đã rời nhóm`, 'warning')
-                  addToast(`👋 ${leavingPeer.displayName || data.agentId} đã rời nhóm`, 'info')
+                  tr.send({ type: 'PONG', sender: curMe, ts: data.ts, room: roomCode })
                   return
                 }
 
-                if (peerInfoRef.current && data.agentId !== peerInfoRef.current.agentId) return
-                const pa = peerInfoRef.current?.displayName || data.agentId || 'Đối phương'
-                setPeerOnline(false)
-                peerOnlineRef.current = false
-                clearTypingTimers()
-                peerSidRef.current = null
-                setMsgs((p) => [
-                  ...p,
-                  {
-                    id: genId(),
-                    sender: 'system',
-                    plainText: `⚠️ ${pa} đã ngắt kết nối`,
-                    system: true,
-                    time: new Date(),
-                    reactions: {},
-                    read: true,
-                    delivered: true,
-                    destroyed: false,
-                    edited: false,
-                  },
-                ])
-                addLog('PEER_DISCONNECTED', `${pa} đã rời phòng`, 'warning')
-                addToast(`⚠️ ${pa} đã ngắt kết nối — đang chờ kết nối lại…`, 'warning')
-                if (soundOnRef.current) playError()
-                startPresenceBeacon(tr, roomCode, 'direct')
-                return
-              }
-
-              if (data.type === 'GROUP_KEY_ROTATE' && mode === 'group') {
-                if (data.sender === curMe) return
-                if (data.keyEpoch <= keyEpochRef.current) return
-                const myShare = data.shares[curMe]
-                if (!myShare) return
-                const senderPub = peerPubMapRef.current.get(data.sender)
-                if (!senderPub) {
-                  addLog('GROUP_ROTATE_FAIL', `Không có khóa ECDSA của ${data.sender} để xác minh xoay khóa nhóm`, 'error')
-                  return
+                if (data.type === 'PONG') {
+                  if (data.sender === curMe) return
+                  if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
+                  else lastPeerSeenRef.current = Date.now()
+                  setPingMs(Math.max(1, Date.now() - data.ts))
                 }
-                try {
-                  const sigInput = buildGroupKeyRotateInput(
-                    roomCode,
-                    data.sender,
-                    data.keyEpoch,
-                    data.sid,
-                    Object.keys(data.shares),
-                  )
-                  const ok = await verifyECDSA(sigInput, data.sig, senderPub)
-                  if (!ok) {
-                    addLog('GROUP_ROTATE_FAIL', `Từ chối xoay khóa nhóm từ ${data.sender} do chữ ký ECDSA sai!`, 'error')
-                    addToast('🚨 Chặn gói xoay khóa nhóm giả mạo!', 'error')
-                    if (soundOnRef.current) playError()
-                    return
-                  }
-                  const pairwiseKey = await deriveSharedKey(curKeys.ecdh.privateKey, data.senderEcdhPubHex, roomCode)
-                  const shareAad = `GROUP_SHARE|${roomCode}|${data.sender}|${curMe}|${data.keyEpoch}|${data.sid}`
-                  const secretHex = await decryptAES(myShare.iv, myShare.ct, pairwiseKey, shareAad)
-                  const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
-                  const newGroupKey = await deriveGroupEpochKey(secretHex, roomCode, nextEpoch)
-
-                  currentGroupSecretHexRef.current = secretHex
-                  currentGroupRotSidRef.current = data.sid
-                  keyEpochRef.current = nextEpoch
-                  const pubSnapshot = Object.fromEntries(peerPubMapRef.current.entries())
-                  recordKeyEpoch(nextEpoch, newGroupKey, curKeys.ecdsa.publicKey, undefined, pubSnapshot)
-                  setSharedKey(newGroupKey)
-                  sharedKeyRef.current = newGroupKey
-                  peerSeqMapRef.current.clear()
-                  mySeqRef.current = 0
-                  setSeqDisplay(0)
-                  if (!data.isSync) setRotations((r) => r + 1)
-                  lastPeerSeenMapRef.current.set(data.sender, Date.now())
-
-                  const senderLabel = peersMapRef.current.get(data.sender)?.displayName || data.sender
-                  if (data.isSync) {
-                    addLog('GROUP_KEY_SYNC', `Đã đồng bộ khóa nhóm PFS từ ${senderLabel} → Epoch #${nextEpoch}`, 'success')
-                    addToast(`🔑 Đã đồng bộ khóa nhóm PFS (Epoch #${nextEpoch})`, 'success')
-                    setMsgs((p) => [
-                      ...p,
-                      {
-                        id: genId(),
-                        sender: 'system',
-                        plainText: `🔑 Đã đồng bộ khóa nhóm PFS · Epoch #${nextEpoch}`,
-                        system: true,
-                        time: new Date(),
-                        reactions: {},
-                        read: true,
-                        delivered: true,
-                        destroyed: false,
-                        edited: false,
-                      },
-                    ])
-                  } else {
-                    addLog('GROUP_KEY_ROTATION', `${senderLabel} xoay khóa nhóm → Epoch #${nextEpoch}`, 'success')
-                    addToast(`🔄 ${senderLabel} đã xoay khóa nhóm (Epoch #${nextEpoch})`, 'success')
-                    setMsgs((p) => [
-                      ...p,
-                      {
-                        id: genId(),
-                        sender: 'system',
-                        plainText: `🔄 ${senderLabel} đã xoay khóa nhóm PFS · Epoch #${nextEpoch}`,
-                        system: true,
-                        time: new Date(),
-                        reactions: {},
-                        read: true,
-                        delivered: true,
-                        destroyed: false,
-                        edited: false,
-                      },
-                    ])
-                  }
-                } catch (err) {
-                  const errMsg = err instanceof Error ? err.message : String(err)
-                  addLog('GROUP_ROTATE_FAIL', `Không thể giải mã khóa nhóm mới: ${errMsg}`, 'error')
-                }
-                return
-              }
-
-              if (data.type === 'KEY_ROTATE' && mode === 'direct') {
-                if (data.sender === curMe) return
-                if (peerInfoRef.current && data.sender !== peerInfoRef.current.agentId) return
-                if (data.sid === peerSidRef.current || data.keyEpoch <= keyEpochRef.current) return
-                try {
-                  if (peerECDSAPubRef.current) {
-                    if (!data.sig) {
-                      addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa không có chữ ký ECDSA!', 'error')
-                      addToast('🚨 Chặn yêu cầu xoay khóa thiếu chữ ký!', 'error')
-                      if (soundOnRef.current) playError()
-                      return
-                    }
-                    const rotInput = buildKeyRotateInput(
-                      roomCode,
-                      data.sender,
-                      data.ecdhPubHex,
-                      data.ecdsaPubHex,
-                      data.keyEpoch,
-                      data.sid,
-                    )
-                    const rotOk = await verifyECDSA(rotInput, data.sig, peerECDSAPubRef.current)
-                    if (!rotOk) {
-                      addLog('KEY_ROTATE_FAIL', 'Từ chối yêu cầu xoay khóa do chữ ký ECDSA không hợp lệ!', 'error')
-                      addToast('🚨 Chặn yêu cầu xoay khóa giả mạo!', 'error')
-                      if (soundOnRef.current) playError()
-                      return
-                    }
-                  }
-                  const newPeerPub = await importECDSAPubKey(data.ecdsaPubHex)
-                  const newSk = await deriveSharedKey(curKeys.ecdh.privateKey, data.ecdhPubHex, roomCode)
-                  const nextEpoch = Math.max(keyEpochRef.current + 1, data.keyEpoch)
-                  keyEpochRef.current = nextEpoch
-                  recordKeyEpoch(nextEpoch, newSk, curKeys.ecdsa.publicKey, newPeerPub)
-
-                  const updPeer: PeerInfo = {
-                    agentId: data.agentId || peerInfoRef.current?.agentId || 'Peer',
-                    displayName: peerInfoRef.current?.displayName,
-                    ecdhPubHex: data.ecdhPubHex,
-                    ecdsaPubHex: data.ecdsaPubHex,
-                    fp: data.fp,
-                    sid: data.sid,
-                  }
-                  setPeerInfo(updPeer)
-                  peerInfoRef.current = updPeer
-                  setSharedKey(newSk)
-                  sharedKeyRef.current = newSk
-                  setPeerECDSAPub(newPeerPub)
-                  peerECDSAPubRef.current = newPeerPub
-                  peerSidRef.current = data.sid
-                  peerSeqRef.current = -1
-                  lastPeerSeenRef.current = Date.now()
-                  setRotations((r) => r + 1)
-                  setPeerVerified(false)
-                  addLog('KEY_ROTATION', `Đối phương xoay khóa → Epoch #${nextEpoch} · Session: ${data.sid}`, 'success')
-                  addToast(`🔄 Đối phương xoay khóa PFS (Epoch #${nextEpoch})`, 'success')
-                  setMsgs((p) => [
-                    ...p,
-                    {
-                      id: genId(),
-                      sender: 'system',
-                      plainText: `🔄 Đối phương xoay khóa PFS · Epoch #${nextEpoch} · ${data.sid}`,
-                      system: true,
-                      time: new Date(),
-                      reactions: {},
-                      read: true,
-                      delivered: true,
-                      destroyed: false,
-                      edited: false,
-                    },
-                  ])
-                } catch (err) {
-                  const errMsg = err instanceof Error ? err.message : String(err)
-                  addLog('KEY_ROTATE_FAIL', `Lỗi xử lý xoay khóa: ${errMsg}`, 'error')
-                }
-                return
-              }
-
-              if (data.type === 'PING') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                tr.send({ type: 'PONG', sender: curMe, ts: data.ts, room: roomCode })
-                return
-              }
-
-              if (data.type === 'PONG') {
-                if (data.sender === curMe) return
-                if (mode === 'group') lastPeerSeenMapRef.current.set(data.sender, Date.now())
-                else lastPeerSeenRef.current = Date.now()
-                setPingMs(Math.max(1, Date.now() - data.ts))
-              }
-            })()
+              })
+              .catch(() => {
+                // Keep packet serialization chain alive even if a single packet throws unexpectedly
+              })
           },
         },
         customBroker,
@@ -899,6 +1006,7 @@ export function useSessionJoin(params: UseSessionJoinParams) {
       lastPeerSeenRef,
       meRef,
       modeMismatchWarnedRef,
+      msgsRef,
       myKeysRef,
       mySeqRef,
       notifOnRef,
