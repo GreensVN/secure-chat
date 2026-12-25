@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { ChatMessage, EmojiItem, FilePayload, ImagePayload, LogType, VoicePayload } from './types'
+import { useEffect, useMemo, useState } from 'react'
+import type { ChatMessage, EmojiItem, FilePayload, ImagePayload, LogType, VideoPayload, VoicePayload } from './types'
 
 export const EMOJI_LIST: EmojiItem[] = [
   { e: '👍', k: 'like ok good tot dong y thumbs up' },
@@ -189,8 +189,68 @@ export const isSafeUrl = (url: string): boolean => {
   return /^https?:\/\/\S+$/i.test(trimmed) && !hasControlChars(trimmed)
 }
 
-export const isRasterImageFile = (file: File): boolean =>
-  file.type.startsWith('image/') && file.type !== 'image/svg+xml'
+const EXT_MIME_MAP: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  ogv: 'video/ogg',
+  avi: 'video/x-msvideo',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  json: 'application/json',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  zip: 'application/zip',
+}
+
+export const inferMimeFromFilename = (name: string, fallbackMime?: string): string => {
+  const m = (fallbackMime || '').trim().toLowerCase()
+  if (m && m !== 'application/octet-stream') return m
+  const ext = (name.split('.').pop() || '').toLowerCase()
+  return EXT_MIME_MAP[ext] || m || 'application/octet-stream'
+}
+
+export const isRasterImageFile = (file: File): boolean => {
+  const mime = inferMimeFromFilename(file.name || '', file.type)
+  return mime.startsWith('image/') && mime !== 'image/svg+xml'
+}
+
+export const isVideoFile = (file: File): boolean => {
+  const mime = inferMimeFromFilename(file.name || '', file.type)
+  return mime.startsWith('video/')
+}
+
+export const replaceExtForMime = (filename: string, mime: string): string => {
+  const extMap: Record<string, string> = {
+    'image/webp': 'webp',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/gif': 'gif',
+  }
+  const targetExt = extMap[mime.toLowerCase()]
+  if (!targetExt) return filename
+  const clean = filename || `image.${targetExt}`
+  const dot = clean.lastIndexOf('.')
+  if (dot > 0 && dot < clean.length - 1) {
+    return `${clean.slice(0, dot)}.${targetExt}`
+  }
+  return `${clean}.${targetExt}`
+}
 
 export const isImagePayload = (t?: string): ImagePayload | null => {
   if (!t || !t.startsWith('{')) return null
@@ -219,6 +279,18 @@ export const isVoicePayload = (t?: string): VoicePayload | null => {
   }
 }
 
+export const isVideoPayload = (t?: string): VideoPayload | null => {
+  if (!t || !t.startsWith('{')) return null
+  try {
+    const p = JSON.parse(t) as Partial<VideoPayload>
+    return p.type === 'video' && typeof p.data === 'string' && p.data.startsWith('data:')
+      ? (p as VideoPayload)
+      : null
+  } catch {
+    return null
+  }
+}
+
 export const isFilePayload = (t?: string): FilePayload | null => {
   if (!t || !t.startsWith('{')) return null
   try {
@@ -236,6 +308,13 @@ export const summarizeMessageText = (plainText: string, maxLen = 100): string =>
   if (img) {
     const base = `[🖼 Hình ảnh: ${img.name || 'image'}]`
     const full = img.caption ? `${base} ${img.caption}` : base
+    return full.length > maxLen ? `${full.slice(0, maxLen)}…` : full
+  }
+  const vid = isVideoPayload(plainText)
+  if (vid) {
+    const meta = [vid.duration ? fmtDur(vid.duration) : '', vid.size ? fmtBytes(vid.size) : ''].filter(Boolean).join(' · ')
+    const base = `[🎬 Video: ${vid.name || 'video'}${meta ? ` (${meta})` : ''}]`
+    const full = vid.caption ? `${base} ${vid.caption}` : base
     return full.length > maxLen ? `${full.slice(0, maxLen)}…` : full
   }
   const voice = isVoicePayload(plainText)
@@ -293,14 +372,18 @@ export const getFileMeta = (name: string, mime: string): { icon: string; label: 
   return { icon: '📎', label: ext ? ext.toUpperCase() : 'Tệp' }
 }
 
-export const dataUrlToBlob = (dataUrl: string): Blob | null => {
+export const dataUrlToBlob = (dataUrl: string, overrideMime?: string): Blob | null => {
   try {
     const commaIdx = dataUrl.indexOf(',')
     if (commaIdx < 0) return null
     const header = dataUrl.slice(0, commaIdx)
     const body = dataUrl.slice(commaIdx + 1)
     const mimeMatch = /^data:([^;,]+)/i.exec(header)
-    const mime = mimeMatch?.[1] || 'application/octet-stream'
+    const parsedMime = mimeMatch?.[1] || 'application/octet-stream'
+    const mime =
+      overrideMime && (parsedMime === 'application/octet-stream' || !parsedMime)
+        ? overrideMime
+        : parsedMime
     if (header.includes(';base64')) {
       const binStr = atob(body)
       const bytes = new Uint8Array(binStr.length)
@@ -314,6 +397,105 @@ export const dataUrlToBlob = (dataUrl: string): Blob | null => {
     return null
   }
 }
+
+export const useMediaObjectUrl = (dataUrl?: string, fallbackMime?: string): string | undefined => {
+  const objUrl = useMemo(() => {
+    if (!dataUrl || !dataUrl.startsWith('data:')) return undefined
+    const blob = dataUrlToBlob(dataUrl, fallbackMime)
+    return blob ? URL.createObjectURL(blob) : undefined
+  }, [dataUrl, fallbackMime])
+
+  useEffect(() => {
+    if (!objUrl) return
+    return () => {
+      URL.revokeObjectURL(objUrl)
+    }
+  }, [objUrl])
+
+  return objUrl || dataUrl
+}
+
+export const extractVideoMetadata = (
+  file: File,
+): Promise<{ duration?: number; width?: number; height?: number; poster?: string }> =>
+  new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file)
+    const video = document.createElement('video')
+    let settled = false
+
+    const finish = (meta: { duration?: number; width?: number; height?: number; poster?: string }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      video.onloadedmetadata = null
+      video.onseeked = null
+      video.onerror = null
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+      URL.revokeObjectURL(objectUrl)
+      resolve(meta)
+    }
+
+    const timer = setTimeout(() => {
+      finish({
+        duration: Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration) : undefined,
+        width: video.videoWidth || undefined,
+        height: video.videoHeight || undefined,
+      })
+    }, 4500)
+
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'metadata'
+
+    video.onerror = () => finish({})
+
+    video.onloadedmetadata = () => {
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration) : undefined
+      const width = video.videoWidth || undefined
+      const height = video.videoHeight || undefined
+      if (!width || !height) {
+        finish({ duration, width, height })
+        return
+      }
+      try {
+        video.currentTime = duration ? Math.min(0.8, Math.max(0.05, duration * 0.15)) : 0.05
+      } catch {
+        finish({ duration, width, height })
+      }
+    }
+
+    video.onseeked = () => {
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration) : undefined
+      const width = video.videoWidth || undefined
+      const height = video.videoHeight || undefined
+      let poster: string | undefined
+      try {
+        if (width && height) {
+          const maxPosterW = 360
+          const scale = Math.min(1, maxPosterW / Math.max(width, height))
+          const cw = Math.max(1, Math.round(width * scale))
+          const ch = Math.max(1, Math.round(height * scale))
+          const canvas = document.createElement('canvas')
+          canvas.width = cw
+          canvas.height = ch
+          const ctx = canvas.getContext('2d')
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, cw, ch)
+            const outMime = supportsWebPEncode() ? 'image/webp' : 'image/jpeg'
+            const data = canvas.toDataURL(outMime, 0.72)
+            if (data.startsWith('data:image/')) poster = data
+          }
+        }
+      } catch {
+        // Ignore poster draw errors
+      }
+      finish({ duration, width, height, poster })
+    }
+
+    video.src = objectUrl
+  })
 
 export const sanitizeFilename = (name: string): string => {
   let out = ''
@@ -383,6 +565,18 @@ const supportsWebPEncode = (() => {
   }
 })()
 
+const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh'))
+    reader.onload = (ev) => {
+      const res = typeof ev.target?.result === 'string' ? ev.target.result : ''
+      if (!res) reject(new Error('Dữ liệu hình ảnh trống'))
+      else resolve(res)
+    }
+    reader.readAsDataURL(file)
+  })
+
 export const compressImageFile = (
   file: File,
   options?: { hdMode?: boolean; maxDim?: number; targetBytes?: number },
@@ -397,55 +591,55 @@ export const compressImageFile = (
   const hdMode = Boolean(options?.hdMode)
   const maxDim = options?.maxDim ?? (hdMode ? 2560 : 1600)
   const targetBytes = options?.targetBytes ?? (hdMode ? 2.4 * 1024 * 1024 : 650 * 1024)
+  const detectedMime = inferMimeFromFilename(file.name || '', file.type)
 
   return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh'))
-    reader.onload = (ev) => {
-      const rawData = typeof ev.target?.result === 'string' ? ev.target.result : ''
-      if (!rawData) {
-        reject(new Error('Dữ liệu hình ảnh trống'))
+    const objUrl = URL.createObjectURL(file)
+    const img = new Image()
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl)
+      reject(new Error('Không thể giải mã hình ảnh'))
+    }
+    img.onload = () => {
+      const origW = img.naturalWidth || img.width || 1
+      const origH = img.naturalHeight || img.height || 1
+      const needsResize = Math.max(origW, origH) > maxDim
+
+      const finishRaw = () => {
+        URL.revokeObjectURL(objUrl)
+        void readFileAsDataUrl(file)
+          .then((rawData) =>
+            resolve({
+              data: rawData,
+              size: file.size,
+              type: detectedMime,
+              width: origW,
+              height: origH,
+              compressed: false,
+            }),
+          )
+          .catch(reject)
+      }
+
+      if (detectedMime === 'image/gif' || (!needsResize && file.size <= targetBytes)) {
+        finishRaw()
         return
       }
-      const img = new Image()
-      img.onerror = () => reject(new Error('Không thể giải mã hình ảnh'))
-      img.onload = () => {
-        const origW = img.naturalWidth || img.width || 1
-        const origH = img.naturalHeight || img.height || 1
-        const needsResize = Math.max(origW, origH) > maxDim
-        if (file.type === 'image/gif' || (!needsResize && file.size <= targetBytes)) {
-          resolve({
-            data: rawData,
-            size: file.size,
-            type: file.type,
-            width: origW,
-            height: origH,
-            compressed: false,
-          })
-          return
-        }
-        const scale = Math.min(1, maxDim / Math.max(origW, origH))
+
+      const renderAtDim = (dimLimit: number) => {
+        const scale = Math.min(1, dimLimit / Math.max(origW, origH))
         const w = Math.max(1, Math.round(origW * scale))
         const h = Math.max(1, Math.round(origH * scale))
         const canvas = document.createElement('canvas')
         canvas.width = w
         canvas.height = h
         const ctx = canvas.getContext('2d')
-        if (!ctx) {
-          resolve({
-            data: rawData,
-            size: file.size,
-            type: file.type,
-            width: origW,
-            height: origH,
-            compressed: false,
-          })
-          return
-        }
+        if (!ctx) return null
         const useWebP = supportsWebPEncode()
         const outMime = useWebP ? 'image/webp' : 'image/jpeg'
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
         if (!useWebP) {
-          // Fill white background before drawing transparent PNG/WebP to JPEG so transparency does not turn black
           ctx.fillStyle = '#FFFFFF'
           ctx.fillRect(0, 0, w, h)
         }
@@ -457,29 +651,37 @@ export const compressImageFile = (
           out = canvas.toDataURL(outMime, quality)
         }
         const approxBytes = Math.round((out.length - out.indexOf(',') - 1) * 0.75)
-        if (approxBytes >= file.size && !needsResize) {
-          resolve({
-            data: rawData,
-            size: file.size,
-            type: file.type,
-            width: origW,
-            height: origH,
-            compressed: false,
-          })
-          return
-        }
-        resolve({
-          data: out,
-          size: approxBytes,
-          type: outMime,
-          width: w,
-          height: h,
-          compressed: true,
-        })
+        return { out, approxBytes, outMime, w, h }
       }
-      img.src = rawData
+
+      let result = renderAtDim(maxDim)
+      if (!result) {
+        finishRaw()
+        return
+      }
+      if (result.approxBytes > targetBytes * 1.4 && Math.max(origW, origH) > 1280) {
+        const smaller = renderAtDim(1280)
+        if (smaller && smaller.approxBytes < result.approxBytes) {
+          result = smaller
+        }
+      }
+
+      if (result.approxBytes >= file.size && !needsResize) {
+        finishRaw()
+        return
+      }
+
+      URL.revokeObjectURL(objUrl)
+      resolve({
+        data: result.out,
+        size: result.approxBytes,
+        type: result.outMime,
+        width: result.w,
+        height: result.h,
+        compressed: true,
+      })
     }
-    reader.readAsDataURL(file)
+    img.src = objUrl
   })
 }
 

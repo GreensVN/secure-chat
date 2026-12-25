@@ -3,6 +3,7 @@ export type TabId = 'chat' | 'encrypt' | 'mitm' | 'log' | 'keys' | 'ai'
 export type LogType = 'error' | 'warning' | 'success' | 'info'
 export type ToastType = 'success' | 'error' | 'warning' | 'info'
 export type ChatMode = 'direct' | 'group'
+export type SearchFilter = 'all' | 'image' | 'video' | 'file' | 'voice' | 'link'
 
 export interface TransportStatus {
   state: 'connecting' | 'connected' | 'reconnecting'
@@ -74,6 +75,19 @@ export interface VoicePayload {
   mime: string
 }
 
+export interface VideoPayload {
+  type: 'video'
+  data: string
+  name: string
+  mime: string
+  size: number
+  duration?: number
+  width?: number
+  height?: number
+  poster?: string
+  caption?: string
+}
+
 export interface FilePayload {
   type: 'file'
   data: string
@@ -83,7 +97,7 @@ export interface FilePayload {
   caption?: string
 }
 
-export type MediaPayload = ImagePayload | VoicePayload | FilePayload
+export type MediaPayload = ImagePayload | VideoPayload | VoicePayload | FilePayload
 
 export interface ChatMessage {
   id: string
@@ -138,6 +152,7 @@ export interface ToastItem {
 
 export interface PendingFile {
   id: string
+  kind: 'image' | 'video' | 'file'
   data: string
   name: string
   type: string
@@ -145,6 +160,8 @@ export interface PendingFile {
   originalSize?: number
   width?: number
   height?: number
+  duration?: number
+  poster?: string
   compressed?: boolean
   isFile: boolean
 }

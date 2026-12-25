@@ -4,9 +4,10 @@ import { safeStorageGet } from './utils'
 
 export const MAX_SEEN_IDS = 2000
 export const MAX_PENDING_FILES = 6
-export const MAX_FILE_BYTES = 8 * 1024 * 1024
-export const MAX_IMAGE_RAW_BYTES = 20 * 1024 * 1024
-export const MAX_IMAGE_FINAL_BYTES = 3.5 * 1024 * 1024
+export const MAX_FILE_BYTES = 12 * 1024 * 1024
+export const MAX_VIDEO_BYTES = 16 * 1024 * 1024
+export const MAX_IMAGE_RAW_BYTES = 25 * 1024 * 1024
+export const MAX_IMAGE_FINAL_BYTES = 5 * 1024 * 1024
 
 export const scrubMessage = (m: ChatMessage): ChatMessage => ({
   ...m,
