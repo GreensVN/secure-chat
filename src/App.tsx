@@ -51,6 +51,7 @@ import {
   createDecoyMessages,
   DARK_THEME,
   DECOY_REPLIES,
+  EMOJI_LIST,
   fmtBytes,
   fmtDur,
   isFilePayload,
@@ -173,6 +174,9 @@ export default function App() {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
   const [search, setSearch] = useState('')
   const [showSearch, setShowSearch] = useState(false)
+  const [searchFilter, setSearchFilter] = useState<'all' | 'image' | 'file' | 'voice' | 'link'>('all')
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false)
+  const [composerEmojiQuery, setComposerEmojiQuery] = useState('')
   const [cryptoMsg, setCryptoMsg] = useState<ChatMessage | null>(null)
   const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string } | null>(null)
   const [typingPeers, setTypingPeers] = useState<string[]>([])
@@ -186,6 +190,12 @@ export default function App() {
 
   const [darkMode, setDarkMode] = useState<boolean>(getInitialDarkMode)
   const [soundOn, setSoundOn] = useState<boolean>(() => safeStorageGet('sc-sound') !== '0')
+  const [notifOn, setNotifOn] = useState<boolean>(
+    () =>
+      safeStorageGet('sc-notif') === '1' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted',
+  )
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [showFPModal, setShowFPModal] = useState(false)
   const [showMembersModal, setShowMembersModal] = useState(false)
@@ -193,6 +203,7 @@ export default function App() {
   const [pendingFile, setPendingFile] = useState<PendingFile | null>(null)
   const [voiceMode, setVoiceMode] = useState(false)
   const [unread, setUnread] = useState(0)
+  const [tabUnread, setTabUnread] = useState(0)
   const [showPanic, setShowPanic] = useState(false)
   const [decoyMode, setDecoyMode] = useState(false)
   const [seqDisplay, setSeqDisplay] = useState(0)
@@ -220,6 +231,9 @@ export default function App() {
   const chatRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const emojiPopoverRef = useRef<HTMLDivElement | null>(null)
+  const tabRef = useRef<TabId>('chat')
+  const notifOnRef = useRef(notifOn)
   const transportRef = useRef<SecureTransport | null>(null)
   const myKeysRef = useRef<KeyBundle | null>(null)
   const sharedKeyRef = useRef<CryptoKey | null>(null)
@@ -443,6 +457,14 @@ export default function App() {
           setShowMembersModal(false)
           return
         }
+        if (editingMyName) {
+          setEditingMyName(false)
+          return
+        }
+        if (showEmojiPicker) {
+          setShowEmojiPicker(false)
+          return
+        }
         panicCountRef.current++
         if (panicTimerRef.current) clearTimeout(panicTimerRef.current)
         if (panicCountRef.current >= 3) {
@@ -456,6 +478,7 @@ export default function App() {
         }, 1500)
         setShowSearch(false)
         setSearch('')
+        setSearchFilter('all')
         setReplyTo(null)
         setEditingMsg(null)
         setEditText('')
@@ -464,7 +487,27 @@ export default function App() {
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [lightboxImg, cryptoMsg, showFPModal, showMembersModal, showPanic])
+  }, [lightboxImg, cryptoMsg, showFPModal, showMembersModal, showPanic, editingMyName, showEmojiPicker])
+
+  useEffect(() => {
+    tabRef.current = tab
+    if (tab === 'chat') setTabUnread(0)
+  }, [tab])
+
+  useEffect(() => {
+    notifOnRef.current = notifOn
+  }, [notifOn])
+
+  useEffect(() => {
+    if (!showEmojiPicker) return
+    const onDown = (e: MouseEvent) => {
+      if (emojiPopoverRef.current && !emojiPopoverRef.current.contains(e.target as Node)) {
+        setShowEmojiPicker(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [showEmojiPicker])
 
   useEffect(() => {
     const onVis = () => {
@@ -749,6 +792,9 @@ export default function App() {
       const sidChanged = existing?.sid !== data.sid
 
       const peerDisplay = data.displayName?.trim() || undefined
+      if (existing && (existing.displayName || '') !== (peerDisplay || '')) {
+        addLog('NAME_UPDATED', `${data.agentId} đổi tên thành "${peerDisplay || data.agentId}"`, 'info')
+      }
       const pInfo: PeerInfo = {
         agentId: data.agentId,
         displayName: peerDisplay,
@@ -1125,7 +1171,20 @@ export default function App() {
                     setNewBelow((n) => n + 1)
                   }
                   tr.send({ type: 'ACK', msgId: data.id, sender: curMe, room: roomCode })
-                  if (document.hidden) setUnread((n) => n + 1)
+                  if (tabRef.current !== 'chat') setTabUnread((n) => n + 1)
+                  if (document.hidden) {
+                    setUnread((n) => n + 1)
+                    if (notifOnRef.current && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                      try {
+                        new Notification('SecureChat', {
+                          body: 'Có tin nhắn mã hóa mới',
+                          tag: 'securechat-msg',
+                        })
+                      } catch {
+                        // Ignore Notification API restrictions
+                      }
+                    }
+                  }
                   if (soundOnRef.current) playMsg()
                   addLog(
                     'DECRYPT_DONE',
@@ -1581,6 +1640,9 @@ export default function App() {
     setAutoRotateMins(0)
     setPingMs(null)
     setUnread(0)
+    setTabUnread(0)
+    setShowEmojiPicker(false)
+    setComposerEmojiQuery('')
     setEditingMsg(null)
     setEditText('')
     setReplyTo(null)
@@ -1588,6 +1650,7 @@ export default function App() {
     setVoiceMode(false)
     setShowSearch(false)
     setSearch('')
+    setSearchFilter('all')
     setPinnedIdx(0)
     setNewBelow(0)
     setHighlightedMsgId(null)
@@ -2012,6 +2075,7 @@ export default function App() {
       const msg: ChatMessage = {
         id: genId(),
         sender: me,
+        senderName: displayNameRef.current.trim() || undefined,
         plainText: rawText,
         sigOk: true,
         time: new Date(),
@@ -2021,7 +2085,12 @@ export default function App() {
         destroyed: false,
         edited: false,
         replyTo: curReply
-          ? { id: curReply.id, sender: curReply.sender, text: summarizeMessageText(curReply.plainText, 80) }
+          ? {
+              id: curReply.id,
+              sender: curReply.sender,
+              senderName: curReply.senderName,
+              text: summarizeMessageText(curReply.plainText, 80),
+            }
           : null,
         destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
         destructSecs: destSecs,
@@ -2306,7 +2375,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.10',
+        version: 'SecureChat-2.11',
         chatMode: chatModeRef.current,
         session: myKeys.sid,
         room,
@@ -2396,6 +2465,23 @@ export default function App() {
 
   const visible = useMemo(() => {
     let v = msgs.filter((m) => !m.destroyed)
+    if (searchFilter !== 'all') {
+      v = v.filter((m) => {
+        if (m.system) return false
+        if (searchFilter === 'image') return isImagePayload(m.plainText)
+        if (searchFilter === 'file') return isFilePayload(m.plainText)
+        if (searchFilter === 'voice') return isVoicePayload(m.plainText)
+        if (searchFilter === 'link') {
+          return (
+            !isImagePayload(m.plainText) &&
+            !isFilePayload(m.plainText) &&
+            !isVoicePayload(m.plainText) &&
+            /https?:\/\/\S+/i.test(m.plainText)
+          )
+        }
+        return true
+      })
+    }
     if (search.trim()) {
       const q = search.trim().toLowerCase()
       v = v.filter((m) => {
@@ -2409,7 +2495,7 @@ export default function App() {
       })
     }
     return v
-  }, [msgs, search, nameMap])
+  }, [msgs, search, searchFilter, nameMap])
 
   const copyInviteLink = useCallback(() => {
     if (!room) return
@@ -2430,6 +2516,56 @@ export default function App() {
     void copyText(room)
     addToast(`📋 Đã sao chép mã phòng ${room}`, 'success')
   }, [room, addToast])
+
+  const toggleNotif = useCallback(async () => {
+    if (typeof Notification === 'undefined') {
+      addToast('⚠️ Trình duyệt không hỗ trợ thông báo hệ thống', 'error')
+      return
+    }
+    if (notifOn) {
+      setNotifOn(false)
+      safeStorageSet('sc-notif', '0')
+      addToast('🔕 Đã tắt thông báo nền bảo mật', 'info')
+      return
+    }
+    if (Notification.permission === 'denied') {
+      addToast('⚠️ Bạn đã chặn quyền thông báo trong cài đặt trình duyệt', 'error')
+      return
+    }
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
+    if (perm === 'granted') {
+      setNotifOn(true)
+      safeStorageSet('sc-notif', '1')
+      addToast('🔔 Đã bật thông báo nền (không lộ nội dung tin nhắn)', 'success')
+    } else {
+      addToast('⚠️ Chưa được cấp quyền thông báo', 'info')
+    }
+  }, [notifOn, addToast])
+
+  const insertEmojiAtCursor = useCallback(
+    (emoji: string) => {
+      const el = inputRef.current
+      const cur = editingMsg ? editText : input
+      const start = el ? el.selectionStart ?? cur.length : cur.length
+      const end = el ? el.selectionEnd ?? cur.length : cur.length
+      const next = (cur.slice(0, start) + emoji + cur.slice(end)).slice(0, 4000)
+      if (editingMsg) {
+        setEditText(next)
+      } else {
+        setInput(next)
+      }
+      setShowEmojiPicker(false)
+      setComposerEmojiQuery('')
+      requestAnimationFrame(() => {
+        if (inputRef.current) {
+          inputRef.current.focus()
+          const pos = Math.min(start + emoji.length, next.length)
+          inputRef.current.setSelectionRange(pos, pos)
+        }
+      })
+    },
+    [editingMsg, editText, input],
+  )
 
   const saveLiveDisplayName = useCallback(() => {
     const cleaned = myNameDraft.trim().slice(0, 24)
@@ -2547,6 +2683,7 @@ export default function App() {
           peerECDSAPub={peerECDSAPub}
           peerPubKeys={peerPubKeys}
           onClose={() => setCryptoMsg(null)}
+          onCopyToast={() => addToast('📋 Đã sao chép gói tin mã hóa JSON', 'success')}
         />
       )}
 
@@ -2982,6 +3119,15 @@ export default function App() {
                 </button>
                 <button
                   className="sc-icon-btn"
+                  onClick={() => void toggleNotif()}
+                  title={notifOn ? 'Tắt thông báo nền bảo mật' : 'Bật thông báo nền (không lộ nội dung)'}
+                  aria-label={notifOn ? 'Tắt thông báo nền' : 'Bật thông báo nền'}
+                  style={notifOn ? { borderColor: 'var(--sc-accent)', color: 'var(--sc-accent)' } : undefined}
+                >
+                  {notifOn ? '🔔' : '🔕'}
+                </button>
+                <button
+                  className="sc-icon-btn"
                   onClick={() => setPrivacyShield(true)}
                   title="Che màn hình nhanh (Alt+H)"
                   aria-label="Che màn hình nhanh"
@@ -3029,8 +3175,26 @@ export default function App() {
                   key={k}
                   className={`sc-tab-btn ${tab === k ? 'sc-tab-btn-active' : ''}`}
                   onClick={() => setTab(k)}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                 >
-                  {lbl}
+                  <span>{lbl}</span>
+                  {k === 'chat' && tabUnread > 0 && (
+                    <span
+                      style={{
+                        background: '#10B981',
+                        color: 'white',
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        padding: '1px 5px',
+                        borderRadius: 99,
+                        lineHeight: 1.3,
+                        minWidth: 16,
+                        textAlign: 'center',
+                      }}
+                    >
+                      {tabUnread > 99 ? '99+' : tabUnread}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -3107,57 +3271,93 @@ export default function App() {
                       borderBottom: '0.5px solid var(--sc-border1)',
                       flexShrink: 0,
                       display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
+                      flexDirection: 'column',
+                      gap: 6,
                     }}
                   >
-                    <input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      autoFocus
-                      placeholder="🔍 Tìm nội dung hoặc tên người gửi… (Esc để đóng)"
-                      style={{
-                        flex: 1,
-                        padding: '6px 10px',
-                        fontSize: 12,
-                        borderRadius: 7,
-                        border: '0.5px solid var(--sc-border1)',
-                        background: 'var(--sc-bg1)',
-                        color: 'var(--sc-text1)',
-                        outline: 'none',
-                      }}
-                    />
-                    {search.trim() && (
-                      <span
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <input
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        autoFocus
+                        placeholder="🔍 Tìm nội dung hoặc tên người gửi… (Esc để đóng)"
                         style={{
-                          fontSize: 10,
-                          fontWeight: 600,
-                          color: visible.length > 0 ? '#0F6E56' : '#A32D2D',
-                          background: visible.length > 0 ? '#E1F5EE' : '#FCEBEB',
-                          padding: '3px 8px',
-                          borderRadius: 99,
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {visible.length > 0 ? `${visible.length} kết quả` : 'Không tìm thấy'}
-                      </span>
-                    )}
-                    {search && (
-                      <button
-                        onClick={() => setSearch('')}
-                        title="Xóa từ khóa"
-                        style={{
-                          border: 'none',
-                          background: 'none',
-                          color: 'var(--sc-text3)',
+                          flex: 1,
+                          padding: '6px 10px',
                           fontSize: 12,
-                          cursor: 'pointer',
-                          padding: '2px 4px',
+                          borderRadius: 7,
+                          border: '0.5px solid var(--sc-border1)',
+                          background: 'var(--sc-bg1)',
+                          color: 'var(--sc-text1)',
+                          outline: 'none',
                         }}
-                      >
-                        ✕
-                      </button>
-                    )}
+                      />
+                      {(search.trim() || searchFilter !== 'all') && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 600,
+                            color: visible.length > 0 ? '#0F6E56' : '#A32D2D',
+                            background: visible.length > 0 ? '#E1F5EE' : '#FCEBEB',
+                            padding: '3px 8px',
+                            borderRadius: 99,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {visible.length > 0 ? `${visible.length} kết quả` : 'Không tìm thấy'}
+                        </span>
+                      )}
+                      {(search || searchFilter !== 'all') && (
+                        <button
+                          onClick={() => {
+                            setSearch('')
+                            setSearchFilter('all')
+                          }}
+                          title="Xóa bộ lọc"
+                          style={{
+                            border: 'none',
+                            background: 'none',
+                            color: 'var(--sc-text3)',
+                            fontSize: 12,
+                            cursor: 'pointer',
+                            padding: '2px 4px',
+                          }}
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          ['all', 'Tất cả'],
+                          ['image', '🖼 Ảnh'],
+                          ['file', '📎 Tệp'],
+                          ['voice', '🎙 Thoại'],
+                          ['link', '🔗 Link'],
+                        ] as const
+                      ).map(([fk, flbl]) => {
+                        const active = searchFilter === fk
+                        return (
+                          <button
+                            key={fk}
+                            onClick={() => setSearchFilter(fk)}
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: 99,
+                              fontSize: 10,
+                              fontWeight: active ? 700 : 500,
+                              border: `0.5px solid ${active ? 'var(--sc-accent)' : 'var(--sc-border2)'}`,
+                              background: active ? 'var(--sc-accent-soft)' : 'var(--sc-bg1)',
+                              color: active ? 'var(--sc-accent)' : 'var(--sc-text2)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {flbl}
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -3514,7 +3714,7 @@ export default function App() {
                   {!voiceMode && (
                     <div
                       className={`sc-composer-box ${editingMsg ? 'sc-composer-box-edit' : ''}`}
-                      style={{ marginBottom: 8 }}
+                      style={{ marginBottom: 8, position: 'relative' }}
                     >
                       <button
                         className="sc-composer-action"
@@ -3535,6 +3735,84 @@ export default function App() {
                       >
                         🎙
                       </button>
+
+                      <div ref={emojiPopoverRef} style={{ position: 'relative', display: 'inline-flex' }}>
+                        <button
+                          className="sc-composer-action"
+                          onClick={() => setShowEmojiPicker((s) => !s)}
+                          disabled={!canSendSession}
+                          title="Chèn biểu tượng cảm xúc"
+                          aria-label="Chèn biểu tượng cảm xúc"
+                          style={showEmojiPicker ? { color: 'var(--sc-accent)' } : undefined}
+                        >
+                          😊
+                        </button>
+                        {showEmojiPicker && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              bottom: 'calc(100% + 10px)',
+                              left: 0,
+                              zIndex: 60,
+                              width: 244,
+                              padding: 8,
+                              borderRadius: 12,
+                              background: 'var(--sc-bg1)',
+                              border: '0.5px solid var(--sc-border1)',
+                              boxShadow: '0 10px 28px rgba(0,0,0,0.22)',
+                              animation: 'scFadeIn 0.14s ease',
+                            }}
+                          >
+                            <input
+                              value={composerEmojiQuery}
+                              onChange={(e) => setComposerEmojiQuery(e.target.value)}
+                              placeholder="Tìm emoji (vd: tim, ok, cười)…"
+                              autoFocus
+                              style={{
+                                width: '100%',
+                                padding: '5px 8px',
+                                fontSize: 11,
+                                borderRadius: 7,
+                                border: '0.5px solid var(--sc-border2)',
+                                background: 'var(--sc-bg2)',
+                                color: 'var(--sc-text1)',
+                                outline: 'none',
+                                marginBottom: 7,
+                              }}
+                            />
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(6, 1fr)',
+                                gap: 3,
+                                maxHeight: 150,
+                                overflowY: 'auto',
+                              }}
+                            >
+                              {EMOJI_LIST.filter((item) => {
+                                const q = composerEmojiQuery.trim().toLowerCase()
+                                return !q || item.k.toLowerCase().includes(q) || item.e.includes(q)
+                              }).map((item) => (
+                                <button
+                                  key={item.e}
+                                  onClick={() => insertEmojiAtCursor(item.e)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    borderRadius: 7,
+                                    padding: '4px 0',
+                                    fontSize: 17,
+                                    cursor: 'pointer',
+                                  }}
+                                  title={item.k}
+                                >
+                                  {item.e}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
 
                       <textarea
                         ref={inputRef}
@@ -3875,7 +4153,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.10 · Direct & Group E2E
+                SecureChat v2.11 · Direct & Group E2E
               </span>
             </div>
           </>
