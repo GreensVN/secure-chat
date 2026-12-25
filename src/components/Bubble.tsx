@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import type { ChatMessage } from '../types'
-import { copyText, downloadDataUrl, EMOJI_LIST, fmtBytes, fmtDur, getFileMeta, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyText, downloadDataUrl, EMOJI_LIST, fmtBytes, fmtDur, getFileMeta, inferMimeFromFilename, isFilePayload, isImagePayload, isVideoPayload, isVoicePayload, useMediaObjectUrl } from '../utils'
 import { MarkdownText } from './MarkdownText'
 import { Avatar, DestructBar, RelTime } from './SharedUI'
 
@@ -57,6 +57,44 @@ function ReadObserver({
   return <div ref={ref}>{children}</div>
 }
 
+function MediaVideoPlayer({
+  data,
+  mime,
+  poster,
+  style,
+}: {
+  data: string
+  mime?: string
+  poster?: string
+  style?: CSSProperties
+}) {
+  const src = useMediaObjectUrl(data, mime)
+  return (
+    <video
+      controls
+      playsInline
+      preload="metadata"
+      poster={poster}
+      src={src}
+      onClick={(e) => e.stopPropagation()}
+      style={style}
+    />
+  )
+}
+
+function MediaAudioPlayer({
+  data,
+  mime,
+  style,
+}: {
+  data: string
+  mime?: string
+  style?: CSSProperties
+}) {
+  const src = useMediaObjectUrl(data, mime)
+  return <audio controls preload="metadata" src={src} onClick={(e) => e.stopPropagation()} style={style} />
+}
+
 interface BubbleProps {
   msg: ChatMessage
   me: string | null
@@ -69,7 +107,7 @@ interface BubbleProps {
   onShowCrypto: (msg: ChatMessage) => void
   onEdit: (msg: ChatMessage) => void
   onPin: (id: string) => void
-  onZoomImage: (src: string, name?: string, caption?: string, meta?: string) => void
+  onZoomImage: (src: string, name?: string, caption?: string, meta?: string, mediaType?: 'image' | 'video', poster?: string, mime?: string) => void
   onCopyToast: () => void
   onJumpToMessage?: (id: string) => void
   isGrouped: boolean
@@ -136,6 +174,7 @@ export function Bubble({
   const hasReact = reactEntries.length > 0
   const t = msg.time instanceof Date ? msg.time : new Date(msg.time)
   const imgP = isImagePayload(msg.plainText)
+  const videoP = isVideoPayload(msg.plainText)
   const voiceP = isVoicePayload(msg.plainText)
   const fileP = isFilePayload(msg.plainText)
 
@@ -156,11 +195,13 @@ export function Bubble({
       () => {
         const txt = imgP
           ? imgP.caption || `[Hình: ${imgP.name || 'image'}]`
-          : voiceP
-            ? '[Tin nhắn thoại]'
-            : fileP
-              ? fileP.caption || `[File: ${fileP.name}]`
-              : msg.plainText
+          : videoP
+            ? videoP.caption || `[Video: ${videoP.name || 'video'}]`
+            : voiceP
+              ? '[Tin nhắn thoại]'
+              : fileP
+                ? fileP.caption || `[File: ${fileP.name}]`
+                : msg.plainText
         void copyText(txt)
         onCopyToast()
         setMenu(false)
@@ -168,7 +209,7 @@ export function Bubble({
       false,
     ],
     ...(msg.ct ? [['🔍  Xem mã hóa', () => { onShowCrypto(msg); setMenu(false) }, false] as [string, () => void, boolean]] : []),
-    ...(sent && !imgP && !voiceP && !fileP
+    ...(sent && !imgP && !videoP && !voiceP && !fileP
       ? [['✏️  Chỉnh sửa', () => { onEdit(msg); setMenu(false) }, false] as [string, () => void, boolean]]
       : []),
     ...(sent ? [['🗑  Xóa', () => { onDelete(msg.id); setMenu(false) }, true] as [string, () => void, boolean]] : []),
@@ -271,7 +312,7 @@ export function Bubble({
             setPicker(false)
           }}
           style={{
-            padding: imgP ? '7px 8px 8px' : '9px 13px',
+            padding: imgP || videoP ? '7px 8px 8px' : '9px 13px',
             borderRadius: 18,
             borderBottomRightRadius: sent ? 5 : 18,
             borderBottomLeftRadius: sent ? 18 : 5,
@@ -311,7 +352,7 @@ export function Bubble({
                     imgP.width && imgP.height ? `${imgP.width}×${imgP.height}` : '',
                     imgP.size ? fmtBytes(imgP.size) : '',
                   ].filter(Boolean)
-                  onZoomImage(imgP.data, imgP.name, imgP.caption, metaParts.join(' · ') || undefined)
+                  onZoomImage(imgP.data, imgP.name, imgP.caption, metaParts.join(' · ') || undefined, 'image')
                 }}
                 style={{
                   maxWidth: 260,
@@ -374,6 +415,107 @@ export function Bubble({
                 </div>
               )}
             </div>
+          ) : videoP ? (
+            <div>
+              <MediaVideoPlayer
+                data={videoP.data}
+                mime={inferMimeFromFilename(videoP.name || 'video.mp4', videoP.mime)}
+                poster={videoP.poster}
+                style={{
+                  maxWidth: 290,
+                  maxHeight: 240,
+                  width: '100%',
+                  borderRadius: 12,
+                  display: 'block',
+                  background: '#000',
+                }}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  marginTop: 5,
+                  paddingLeft: 2,
+                  paddingRight: 2,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    color: sent ? 'rgba(255,255,255,0.82)' : 'var(--sc-text3)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                  }}
+                >
+                  🎬 {videoP.name || 'video'}
+                  {videoP.duration ? ` · ${fmtDur(videoP.duration)}` : ''}
+                  {videoP.width && videoP.height ? ` · ${videoP.width}×${videoP.height}` : ''}
+                  {videoP.size ? ` · ${fmtBytes(videoP.size)}` : ''}
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      const metaParts = [
+                        videoP.duration ? fmtDur(videoP.duration) : '',
+                        videoP.width && videoP.height ? `${videoP.width}×${videoP.height}` : '',
+                        videoP.size ? fmtBytes(videoP.size) : '',
+                      ].filter(Boolean)
+                      onZoomImage(
+                        videoP.data,
+                        videoP.name,
+                        videoP.caption,
+                        metaParts.join(' · ') || undefined,
+                        'video',
+                        videoP.poster,
+                        inferMimeFromFilename(videoP.name || 'video.mp4', videoP.mime),
+                      )
+                    }}
+                    title="Xem video lớn"
+                    style={{
+                      border: 'none',
+                      background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
+                      color: sent ? '#ECFDF5' : 'var(--sc-accent)',
+                      borderRadius: 6,
+                      padding: '2px 7px',
+                      fontSize: 9.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ⛶ Xem lớn
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      downloadDataUrl(videoP.data, videoP.name || 'securechat-video.mp4')
+                    }}
+                    title="Tải video xuống"
+                    style={{
+                      border: 'none',
+                      background: sent ? 'rgba(255,255,255,0.18)' : 'var(--sc-bg2)',
+                      color: sent ? '#ECFDF5' : 'var(--sc-accent)',
+                      borderRadius: 6,
+                      padding: '2px 7px',
+                      fontSize: 9.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ⬇ Tải
+                  </button>
+                </div>
+              </div>
+              {videoP.caption && (
+                <div style={{ fontSize: 13, lineHeight: 1.5, wordBreak: 'break-word', marginTop: 6, paddingLeft: 2 }}>
+                  <MarkdownText text={videoP.caption} sent={sent} />
+                </div>
+              )}
+            </div>
           ) : voiceP ? (
             <div onClick={(e) => e.stopPropagation()}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
@@ -388,13 +530,18 @@ export function Bubble({
                   Tin nhắn thoại · {fmtDur(voiceP.duration || 0)}
                 </span>
               </div>
-              <audio controls src={voiceP.data} style={{ height: 30, maxWidth: 240, width: '100%', display: 'block' }} />
+              <MediaAudioPlayer
+                data={voiceP.data}
+                mime={voiceP.mime}
+                style={{ height: 30, maxWidth: 240, width: '100%', display: 'block' }}
+              />
             </div>
           ) : fileP ? (
             (() => {
-              const fmeta = getFileMeta(fileP.name || 'file', fileP.mime || '')
-              const isVideo = (fileP.mime || '').startsWith('video/')
-              const isAudio = (fileP.mime || '').startsWith('audio/')
+              const resolvedMime = inferMimeFromFilename(fileP.name || 'file', fileP.mime || '')
+              const fmeta = getFileMeta(fileP.name || 'file', resolvedMime)
+              const isVideo = resolvedMime.startsWith('video/')
+              const isAudio = resolvedMime.startsWith('audio/')
               return (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '2px 0' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -471,19 +618,16 @@ export function Bubble({
                     </button>
                   </div>
                   {isVideo && (
-                    <video
-                      controls
-                      preload="metadata"
-                      src={fileP.data}
-                      onClick={(e) => e.stopPropagation()}
-                      style={{ maxWidth: 260, maxHeight: 200, borderRadius: 10, display: 'block', background: '#000' }}
+                    <MediaVideoPlayer
+                      data={fileP.data}
+                      mime={resolvedMime}
+                      style={{ maxWidth: 280, maxHeight: 210, width: '100%', borderRadius: 10, display: 'block', background: '#000' }}
                     />
                   )}
                   {isAudio && (
-                    <audio
-                      controls
-                      src={fileP.data}
-                      onClick={(e) => e.stopPropagation()}
+                    <MediaAudioPlayer
+                      data={fileP.data}
+                      mime={resolvedMime}
                       style={{ height: 32, maxWidth: 250, width: '100%', display: 'block' }}
                     />
                   )}

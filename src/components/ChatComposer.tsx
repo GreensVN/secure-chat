@@ -2,7 +2,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { VoiceRecorder } from './VoiceRecorder'
 import { MAX_PENDING_FILES } from '../appHelpers'
 import type { ChatMessage, ChatMode, PendingFile, ToastType, TransferProgress } from '../types'
-import { EMOJI_LIST, fmtBytes, getFileMeta, safeStorageSet, summarizeMessageText } from '../utils'
+import { EMOJI_LIST, fmtBytes, fmtDur, getFileMeta, safeStorageSet, summarizeMessageText } from '../utils'
 
 export interface ChatComposerProps {
   addToast: (msg: string, type?: ToastType) => void
@@ -10,6 +10,7 @@ export interface ChatComposerProps {
   canSendSession: boolean
   chatMode: ChatMode
   clearChat: () => void
+  clearPendingFiles: () => void
   composerEmojiQuery: string
   decoyMode: boolean
   destSecs: number
@@ -26,8 +27,10 @@ export interface ChatComposerProps {
   insertEmojiAtCursor: (emoji: string, closePopover?: boolean) => void
   isSendingMedia: boolean
   nameMap: Record<string, string>
+  onCancelTransfer: () => void
   pendingFiles: PendingFile[]
   pingMs: number | null
+  removePendingFile: (id: string) => void
   replyTo: ChatMessage | null
   sendMsg: () => Promise<void>
   sendVoice: (voiceData: { type: 'voice'; data: string; duration: number; mime: string }) => Promise<void>
@@ -37,7 +40,6 @@ export interface ChatComposerProps {
   setEditText: Dispatch<SetStateAction<string>>
   setEditingMsg: Dispatch<SetStateAction<ChatMessage | null>>
   setHdImageMode: Dispatch<SetStateAction<boolean>>
-  setPendingFiles: Dispatch<SetStateAction<PendingFile[]>>
   setReplyTo: Dispatch<SetStateAction<ChatMessage | null>>
   setShowEmojiPicker: Dispatch<SetStateAction<boolean>>
   setShowRaw: Dispatch<SetStateAction<boolean>>
@@ -56,6 +58,7 @@ export function ChatComposer({
   canSendSession,
   chatMode,
   clearChat,
+  clearPendingFiles,
   composerEmojiQuery,
   decoyMode,
   destSecs,
@@ -72,8 +75,10 @@ export function ChatComposer({
   insertEmojiAtCursor,
   isSendingMedia,
   nameMap,
+  onCancelTransfer,
   pendingFiles,
   pingMs,
+  removePendingFile,
   replyTo,
   sendMsg,
   sendVoice,
@@ -83,7 +88,6 @@ export function ChatComposer({
   setEditText,
   setEditingMsg,
   setHdImageMode,
-  setPendingFiles,
   setReplyTo,
   setShowEmojiPicker,
   setShowRaw,
@@ -192,9 +196,29 @@ export function ChatComposer({
                 ? '⬆ Đang truyền tệp mã hóa qua Relay…'
                 : '⬇ Đang nhận tệp mã hóa từ đối phương…'}
             </span>
-            <span>
-              {Math.min(100, Math.round((transferProgress.current / transferProgress.total) * 100))}% (
-              {transferProgress.current}/{transferProgress.total})
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span>
+                {Math.min(100, Math.round((transferProgress.current / transferProgress.total) * 100))}% (
+                {transferProgress.current}/{transferProgress.total})
+              </span>
+              {transferProgress.direction === 'send' && (
+                <button
+                  onClick={onCancelTransfer}
+                  title="Hủy truyền tệp đang gửi"
+                  style={{
+                    border: '0.5px solid #EF4444',
+                    background: 'transparent',
+                    color: '#EF4444',
+                    borderRadius: 5,
+                    padding: '0px 6px',
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Hủy gửi
+                </button>
+              )}
             </span>
           </div>
           <div
@@ -272,7 +296,7 @@ export function ChatComposer({
               </button>
               {pendingFiles.length > 1 && (
                 <button
-                  onClick={() => setPendingFiles([])}
+                  onClick={clearPendingFiles}
                   style={{
                     border: 'none',
                     background: 'none',
@@ -290,7 +314,8 @@ export function ChatComposer({
           </div>
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2 }}>
             {pendingFiles.map((pf) => {
-              const isImg = !pf.isFile && pf.type.startsWith('image/')
+              const isImg = pf.kind === 'image'
+              const isVid = pf.kind === 'video'
               const fmeta = getFileMeta(pf.name, pf.type)
               return (
                 <div
@@ -304,8 +329,8 @@ export function ChatComposer({
                     borderRadius: 8,
                     background: 'var(--sc-bg2)',
                     border: '0.5px solid var(--sc-border2)',
-                    minWidth: 165,
-                    maxWidth: 230,
+                    minWidth: 170,
+                    maxWidth: 240,
                     flexShrink: 0,
                   }}
                 >
@@ -315,6 +340,24 @@ export function ChatComposer({
                       alt={pf.name}
                       style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }}
                     />
+                  ) : isVid && pf.poster ? (
+                    <div style={{ position: 'relative', width: 44, height: 40, borderRadius: 6, overflow: 'hidden', flexShrink: 0, background: '#000' }}>
+                      <img src={pf.poster} alt={pf.name} style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.88 }} />
+                      <span
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: 'white',
+                          fontSize: 13,
+                          textShadow: '0 1px 4px rgba(0,0,0,0.8)',
+                        }}
+                      >
+                        ▶
+                      </span>
+                    </div>
                   ) : (
                     <span style={{ fontSize: 22, flexShrink: 0 }}>{fmeta.icon}</span>
                   )}
@@ -332,6 +375,7 @@ export function ChatComposer({
                       {pf.name}
                     </div>
                     <div style={{ fontSize: 9.5, color: 'var(--sc-text3)' }}>
+                      {isVid && pf.duration ? `🎬 ${fmtDur(pf.duration)} · ` : ''}
                       {pf.compressed && pf.originalSize
                         ? `${fmtBytes(pf.originalSize)} → ${fmtBytes(pf.size)}`
                         : fmtBytes(pf.size)}
@@ -339,7 +383,7 @@ export function ChatComposer({
                     </div>
                   </div>
                   <button
-                    onClick={() => setPendingFiles((prev) => prev.filter((x) => x.id !== pf.id))}
+                    onClick={() => removePendingFile(pf.id)}
                     title="Gỡ tệp này"
                     style={{
                       fontSize: 11,
@@ -380,8 +424,8 @@ export function ChatComposer({
             className="sc-composer-action"
             onClick={() => imageInputRef.current?.click()}
             disabled={!canSendSession}
-            title="Gửi hình ảnh (chọn nhiều ảnh, tự động nén hoặc HD)"
-            aria-label="Gửi hình ảnh"
+            title="Gửi hình ảnh & video (chọn nhiều tệp, ảnh tự động nén hoặc HD)"
+            aria-label="Gửi hình ảnh và video"
           >
             🖼
           </button>
@@ -390,7 +434,7 @@ export function ChatComposer({
             className="sc-composer-action"
             onClick={() => fileInputRef.current?.click()}
             disabled={!canSendSession}
-            title="Đính kèm tệp hoặc kéo thả (tối đa 8MB, tối đa 6 tệp)"
+            title="Đính kèm tệp hoặc kéo thả (tệp 12MB, video 16MB, tối đa 6 tệp)"
             aria-label="Đính kèm tệp"
           >
             📎
