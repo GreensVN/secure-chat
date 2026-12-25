@@ -2,7 +2,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react'
 import { Bubble } from './Bubble'
 import { TypingIndicator } from './SharedUI'
 import { formatDateDivider, getDateKey } from '../appHelpers'
-import type { ChatMessage, ChatMode, ToastType } from '../types'
+import type { ChatMessage, ChatMode, SearchFilter, ToastType } from '../types'
 import { summarizeMessageText } from '../utils'
 
 export interface ChatMessagesProps {
@@ -29,17 +29,25 @@ export interface ChatMessagesProps {
   pinnedIdx: number
   pinnedMsgs: ChatMessage[]
   search: string
-  searchFilter: 'all' | 'image' | 'file' | 'voice' | 'link'
+  searchFilter: SearchFilter
   setAtBottom: Dispatch<SetStateAction<boolean>>
   setCryptoMsg: Dispatch<SetStateAction<ChatMessage | null>>
   setLightboxImg: Dispatch<
-    SetStateAction<{ src: string; name?: string; caption?: string; meta?: string } | null>
+    SetStateAction<{
+      src: string
+      name?: string
+      caption?: string
+      meta?: string
+      mediaType?: 'image' | 'video'
+      poster?: string
+      mime?: string
+    } | null>
   >
   setNewBelow: Dispatch<SetStateAction<number>>
   setPinnedIdx: Dispatch<SetStateAction<number>>
   setReplyTo: Dispatch<SetStateAction<ChatMessage | null>>
   setSearch: Dispatch<SetStateAction<string>>
-  setSearchFilter: Dispatch<SetStateAction<'all' | 'image' | 'file' | 'voice' | 'link'>>
+  setSearchFilter: Dispatch<SetStateAction<SearchFilter>>
   setShowFPModal: Dispatch<SetStateAction<boolean>>
   showRaw: boolean
   showSearch: boolean
@@ -226,6 +234,7 @@ export function ChatMessages({
             [
               ['all', 'Tất cả'],
               ['image', '🖼 Ảnh'],
+              ['video', '🎬 Video'],
               ['file', '📎 Tệp'],
               ['voice', '🎙 Thoại'],
               ['link', '🔗 Link'],
@@ -393,7 +402,7 @@ export function ChatMessages({
               onShowCrypto={setCryptoMsg}
               onEdit={startEdit}
               onPin={togglePin}
-              onZoomImage={(src, name, caption, meta) => setLightboxImg({ src, name, caption, meta })}
+              onZoomImage={(src, name, caption, meta, mediaType, poster, mime) => setLightboxImg({ src, name, caption, meta, mediaType, poster, mime })}
               onCopyToast={() => addToast('📋 Đã sao chép tin nhắn', 'info')}
               onJumpToMessage={jumpToMessage}
               isGrouped={isGrouped}

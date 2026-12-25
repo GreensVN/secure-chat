@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChatMessage, KeyBundle, KeyEpochRecord, PeerInfo, SafetyNumberInfo } from '../types'
 import { buildSignatureInput, computeSafetyNumber, verifyECDSA } from '../crypto'
-import { copyImageDataUrl, copyText, downloadDataUrl, isFilePayload, isImagePayload, isVoicePayload } from '../utils'
+import { copyImageDataUrl, copyText, downloadDataUrl, isFilePayload, isImagePayload, isVideoPayload, isVoicePayload, useMediaObjectUrl } from '../utils'
 import { Avatar } from './SharedUI'
 
 interface FingerprintModalProps {
@@ -524,6 +524,7 @@ export function CryptoModal({
   }
   const [sbg, sfg, slabel] = stateMap[verifyState]
   const imgP = isImagePayload(msg.plainText)
+  const videoP = isVideoPayload(msg.plainText)
   const voiceP = isVoicePayload(msg.plainText)
   const fileP = isFilePayload(msg.plainText)
 
@@ -540,11 +541,13 @@ export function CryptoModal({
       'Plaintext (UTF-8)',
       imgP
         ? `[🖼 Hình ảnh: ${imgP.name || 'image'}]`
-        : voiceP
-          ? `[🎙 Tin nhắn thoại ${voiceP.duration}s]`
-          : fileP
-            ? `[📎 File: ${fileP.name}]`
-            : msg.plainText,
+        : videoP
+          ? `[🎬 Video: ${videoP.name || 'video'}]`
+          : voiceP
+            ? `[🎙 Tin nhắn thoại ${voiceP.duration}s]`
+            : fileP
+              ? `[📎 File: ${fileP.name}]`
+              : msg.plainText,
       true,
     ],
     ['AAD (Authenticated Metadata)', msg.aad, true],
@@ -770,6 +773,9 @@ export function ImageLightbox({
   name,
   caption,
   meta,
+  mediaType = 'image',
+  poster,
+  mime,
   onClose,
   onCopyResult,
 }: {
@@ -777,10 +783,15 @@ export function ImageLightbox({
   name?: string
   caption?: string
   meta?: string
+  mediaType?: 'image' | 'video'
+  poster?: string
+  mime?: string
   onClose: () => void
   onCopyResult?: (ok: boolean) => void
 }) {
   const [zoomed, setZoomed] = useState(false)
+  const videoObjUrl = useMediaObjectUrl(mediaType === 'video' ? src : undefined, mime)
+  const isVideo = mediaType === 'video'
 
   return (
     <div
@@ -804,29 +815,46 @@ export function ImageLightbox({
         style={{
           maxWidth: '94vw',
           maxHeight: '76vh',
-          overflow: zoomed ? 'auto' : 'hidden',
+          overflow: !isVideo && zoomed ? 'auto' : 'hidden',
           borderRadius: 10,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
-        <img
-          src={src}
-          alt={name || 'image'}
-          onClick={() => setZoomed((z) => !z)}
-          title={zoomed ? 'Nhấn để thu nhỏ' : 'Nhấn để phóng to'}
-          style={{
-            maxWidth: zoomed ? 'none' : '92vw',
-            maxHeight: zoomed ? 'none' : '76vh',
-            width: zoomed ? 'min(1400px, 160vw)' : 'auto',
-            borderRadius: 10,
-            boxShadow: '0 16px 48px rgba(0,0,0,0.6)',
-            objectFit: 'contain',
-            cursor: zoomed ? 'zoom-out' : 'zoom-in',
-            transition: 'transform 0.18s ease',
-          }}
-        />
+        {isVideo ? (
+          <video
+            controls
+            autoPlay
+            playsInline
+            poster={poster}
+            src={videoObjUrl}
+            style={{
+              maxWidth: '92vw',
+              maxHeight: '76vh',
+              borderRadius: 10,
+              boxShadow: '0 16px 48px rgba(0,0,0,0.6)',
+              background: '#000',
+            }}
+          />
+        ) : (
+          <img
+            src={src}
+            alt={name || 'image'}
+            onClick={() => setZoomed((z) => !z)}
+            title={zoomed ? 'Nhấn để thu nhỏ' : 'Nhấn để phóng to'}
+            style={{
+              maxWidth: zoomed ? 'none' : '92vw',
+              maxHeight: zoomed ? 'none' : '76vh',
+              width: zoomed ? 'min(1400px, 160vw)' : 'auto',
+              borderRadius: 10,
+              boxShadow: '0 16px 48px rgba(0,0,0,0.6)',
+              objectFit: 'contain',
+              cursor: zoomed ? 'zoom-out' : 'zoom-in',
+              transition: 'transform 0.18s ease',
+            }}
+          />
+        )}
       </div>
       {caption && (
         <div
@@ -851,38 +879,42 @@ export function ImageLightbox({
             {[name, meta].filter(Boolean).join(' · ')}
           </span>
         )}
+        {!isVideo && (
+          <button
+            onClick={() => setZoomed((z) => !z)}
+            style={{
+              padding: '6px 11px',
+              borderRadius: 7,
+              border: '1px solid rgba(255,255,255,0.25)',
+              background: 'rgba(255,255,255,0.1)',
+              color: 'white',
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
+          >
+            {zoomed ? '🔍 Thu nhỏ' : '🔎 Phóng to'}
+          </button>
+        )}
+        {!isVideo && (
+          <button
+            onClick={() => {
+              void copyImageDataUrl(src).then((ok) => onCopyResult?.(ok))
+            }}
+            style={{
+              padding: '6px 11px',
+              borderRadius: 7,
+              border: '1px solid rgba(255,255,255,0.25)',
+              background: 'rgba(255,255,255,0.1)',
+              color: 'white',
+              fontSize: 11,
+              cursor: 'pointer',
+            }}
+          >
+            📋 Chép ảnh
+          </button>
+        )}
         <button
-          onClick={() => setZoomed((z) => !z)}
-          style={{
-            padding: '6px 11px',
-            borderRadius: 7,
-            border: '1px solid rgba(255,255,255,0.25)',
-            background: 'rgba(255,255,255,0.1)',
-            color: 'white',
-            fontSize: 11,
-            cursor: 'pointer',
-          }}
-        >
-          {zoomed ? '🔍 Thu nhỏ' : '🔎 Phóng to'}
-        </button>
-        <button
-          onClick={() => {
-            void copyImageDataUrl(src).then((ok) => onCopyResult?.(ok))
-          }}
-          style={{
-            padding: '6px 11px',
-            borderRadius: 7,
-            border: '1px solid rgba(255,255,255,0.25)',
-            background: 'rgba(255,255,255,0.1)',
-            color: 'white',
-            fontSize: 11,
-            cursor: 'pointer',
-          }}
-        >
-          📋 Chép ảnh
-        </button>
-        <button
-          onClick={() => downloadDataUrl(src, name || 'securechat-image.png')}
+          onClick={() => downloadDataUrl(src, name || (isVideo ? 'securechat-video.mp4' : 'securechat-image.png'))}
           style={{
             padding: '6px 12px',
             borderRadius: 7,
@@ -894,7 +926,7 @@ export function ImageLightbox({
             cursor: 'pointer',
           }}
         >
-          ⬇ Tải ảnh
+          {isVideo ? '⬇ Tải video' : '⬇ Tải ảnh'}
         </button>
         <button
           onClick={onClose}
