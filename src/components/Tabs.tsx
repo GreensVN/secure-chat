@@ -13,7 +13,7 @@ export function EncryptView({ liveEnc, chatMode = 'direct' }: { liveEnc: LiveEnc
       '1',
       chatMode === 'group' ? 'PBKDF2 / HKDF Group Key' : 'ECDH + HKDF-SHA-256',
       chatMode === 'group'
-        ? 'Dẫn xuất khóa nhóm AES-256 (PBKDF2 100k vòng) & phân phối khóa xoay PFS qua ECDH từng thành viên'
+        ? 'Dẫn xuất khóa nhóm AES-256 (PBKDF2 100k vòng) & phân phối khóa xoay PFS qua ECDH từng thành viên (tự đồng bộ thành viên vào sau)'
         : 'Trao đổi khóa P-256 và dẫn xuất khóa phiên AES-256 bằng HKDF có salt phòng',
       '#B5D4F4',
       '#0C447C',
@@ -52,7 +52,7 @@ export function EncryptView({ liveEnc, chatMode = 'direct' }: { liveEnc: LiveEnc
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 10 }}>
-          Quy trình mã hóa End-to-End v2.8 ({chatMode === 'group' ? 'Chế độ Nhóm' : 'Chế độ 1-1'})
+          Quy trình mã hóa End-to-End v2.10 ({chatMode === 'group' ? 'Chế độ Nhóm' : 'Chế độ 1-1'})
         </div>
         {steps.map(([n, name, desc, bg, fg], i) => (
           <div key={n} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: i < steps.length - 1 ? 8 : 0 }}>
@@ -168,6 +168,7 @@ export function MitmView({
   peerPubKeys,
   myECDSAPub,
   me,
+  nameMap,
   onSimulateReplay,
 }: {
   msgs: ChatMessage[]
@@ -177,6 +178,7 @@ export function MitmView({
   peerPubKeys?: Record<string, CryptoKey>
   myECDSAPub: CryptoKey | null
   me: string | null
+  nameMap?: Record<string, string>
   onSimulateReplay: (msg: ChatMessage) => void
 }) {
   const [mode, setMode] = useState<AttackMode>('bitflip')
@@ -319,7 +321,7 @@ export function MitmView({
                   borderRadius: 8,
                 }}
               >
-                <Avatar agentId={msg.sender} size={22} />
+                <Avatar agentId={msg.sender} displayName={nameMap?.[msg.sender] || msg.senderName} size={22} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div
                     style={{
@@ -415,6 +417,7 @@ export function MitmView({
 export function KeysView({
   chatMode,
   myKeys,
+  myDisplayName,
   peerInfo,
   peers,
   onRotate,
@@ -429,6 +432,7 @@ export function KeysView({
 }: {
   chatMode: ChatMode
   myKeys: KeyBundle | null
+  myDisplayName?: string
   peerInfo: PeerInfo | null
   peers: PeerInfo[]
   onRotate: () => void
@@ -486,10 +490,15 @@ export function KeysView({
         </div>
         {[
           ['Chế độ phòng', isGroup ? '👥 Chat Nhóm E2E' : '💬 1-1 Riêng tư'],
-          ['Agent ID (bạn)', myKeys.agentId],
+          ['Danh tính (bạn)', myDisplayName ? `${myDisplayName} (${myKeys.agentId})` : myKeys.agentId],
           isGroup
             ? ['Thành viên trực tuyến', `${peers.length + 1} thành viên (${peers.length} người khác)`]
-            : ['Agent ID (đối phương)', peerInfo?.agentId || '—'],
+            : [
+                'Đối phương',
+                peerInfo?.displayName
+                  ? `${peerInfo.displayName} (${peerInfo.agentId})`
+                  : peerInfo?.agentId || '—',
+              ],
           ['Session ID', myKeys.sid],
           ['Room Code', room || '—'],
           ...(isGroup ? [] : [['Safety Number', peerVerified ? '✅ Đã xác minh' : '⏳ Chưa xác minh']]),
@@ -565,7 +574,7 @@ export function KeysView({
         </div>
         <div style={{ fontSize: 10.5, color: 'var(--sc-text2)', lineHeight: 1.65, marginBottom: 10 }}>
           {isGroup
-            ? 'Sinh khóa nhóm 256-bit ngẫu nhiên mới, bọc riêng bằng ECDH P-256 cho từng thành viên đang trực tuyến và ký xác thực ECDSA trước khi phân phối.'
+            ? 'Sinh khóa nhóm 256-bit ngẫu nhiên mới, bọc riêng bằng ECDH P-256 cho từng thành viên đang trực tuyến và ký xác thực ECDSA trước khi phân phối. Thành viên vào sau tự động nhận khóa Epoch mới nhất.'
             : 'Tạo cặp khóa ECDH mới và nâng Key Epoch. Tin nhắn cũ vẫn được xác minh chữ ký nhờ lưu lịch sử Public Key theo Epoch, trong khi khóa phiên cũ bị loại bỏ.'}
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -661,7 +670,12 @@ interface AIHistoryItem {
   content: string
 }
 
-const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null): string => {
+const runLocalAnalysis = (
+  query: string,
+  msgs: ChatMessage[],
+  me: string | null,
+  nameMap?: Record<string, string>,
+): string => {
   const valid = msgs.filter((m) => !m.system && !m.destroyed && m.plainText)
   if (valid.length === 0) {
     return '📭 Chưa có tin nhắn nào trong phiên để phân tích.'
@@ -705,7 +719,10 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
 
   const recentPreview = textMsgs
     .slice(-5)
-    .map((m) => `• ${m.sender === me ? 'Bạn' : m.sender}: ${m.plainText.slice(0, 90)}${m.plainText.length > 90 ? '…' : ''}`)
+    .map((m) => {
+      const who = m.sender === me ? 'Bạn' : nameMap?.[m.sender] || m.senderName || m.sender
+      return `• ${who}: ${m.plainText.slice(0, 90)}${m.plainText.length > 90 ? '…' : ''}`
+    })
     .join('\n')
 
   return [
@@ -719,7 +736,15 @@ const runLocalAnalysis = (query: string, msgs: ChatMessage[], me: string | null)
     .join('\n')
 }
 
-export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null }) {
+export function AIView({
+  msgs,
+  me,
+  nameMap,
+}: {
+  msgs: ChatMessage[]
+  me: string | null
+  nameMap?: Record<string, string>
+}) {
   const [provider, setProvider] = useState<AIProvider>('local')
   const [apiKeys, setApiKeys] = useState<{ gemini: string; claude: string }>(() => ({
     gemini: safeStorageGet('sc-ai-key-gemini', true) || safeStorageGet('sc-ai-key', true) || '',
@@ -762,7 +787,8 @@ export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null })
             : img
               ? `[🖼 Hình: ${img.name || 'image'}]`
               : m.plainText
-        return `${m.sender === me ? 'Bạn' : m.sender}: ${txt}`
+        const who = m.sender === me ? 'Bạn' : nameMap?.[m.sender] || m.senderName || m.sender
+        return `${who}: ${txt}`
       })
       .join('\n')
 
@@ -782,7 +808,7 @@ export function AIView({ msgs, me }: { msgs: ChatMessage[]; me: string | null })
 
     try {
       if (provider === 'local') {
-        const reply = runLocalAnalysis(qText, msgs, me)
+        const reply = runLocalAnalysis(qText, msgs, me, nameMap)
         setHistory([...newHist, { role: 'assistant', content: reply }])
       } else if (provider === 'gemini') {
         const prompt = `Bạn là trợ lý bảo mật trong SecureChat. Trả lời ngắn gọn bằng tiếng Việt.\n\nNgữ cảnh cuộc trò chuyện:\n${buildContext()}\n\nCâu hỏi: ${qText}`

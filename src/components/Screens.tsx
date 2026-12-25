@@ -8,6 +8,8 @@ interface SetupScreenProps {
   initialRoom?: string
   chatMode: ChatMode
   onChangeChatMode: (mode: ChatMode) => void
+  displayName: string
+  onChangeDisplayName: (name: string) => void
   customBroker: string
   onChangeCustomBroker: (url: string) => void
   onJoin: (roomCode: string, groupPassphrase?: string) => void
@@ -19,6 +21,8 @@ export function SetupScreen({
   initialRoom,
   chatMode,
   onChangeChatMode,
+  displayName,
+  onChangeDisplayName,
   customBroker,
   onChangeCustomBroker,
   onJoin,
@@ -27,6 +31,7 @@ export function SetupScreen({
 }: SetupScreenProps) {
   const [room, setRoom] = useState(() => (initialRoom ? normalizeRoomCode(initialRoom) : genRoom()))
   const [groupPassphrase, setGroupPassphrase] = useState('')
+  const [showGroupPass, setShowGroupPass] = useState(false)
   const [showDecoy, setShowDecoy] = useState(false)
   const [showNetSettings, setShowNetSettings] = useState(false)
   const [decoyPhrase, setDecoyPhrase] = useState('')
@@ -109,7 +114,7 @@ export function SetupScreen({
           🔒
         </div>
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--sc-text1)' }}>
-          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.8</span>
+          SECURECHAT <span style={{ fontSize: 11, fontWeight: 600, color: '#1D9E75' }}>v2.10</span>
         </div>
         <div
           style={{
@@ -289,6 +294,44 @@ export function SetupScreen({
           )}
         </div>
 
+        {/* Optional Display Name */}
+        <div>
+          <div
+            style={{
+              fontSize: 10,
+              color: 'var(--sc-text2)',
+              marginBottom: 5,
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+              fontWeight: 600,
+              display: 'flex',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>Tên hiển thị (tùy chọn)</span>
+            <span style={{ color: 'var(--sc-text3)' }}>{displayName.length}/24</span>
+          </div>
+          <input
+            value={displayName}
+            onChange={(e) => onChangeDisplayName(e.target.value.slice(0, 24))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') triggerJoin()
+            }}
+            placeholder="Để trống để dùng ID ẩn danh (Agent-XXXXXX)"
+            maxLength={24}
+            style={{
+              width: '100%',
+              padding: '8px 10px',
+              borderRadius: 8,
+              fontSize: 12,
+              border: '0.5px solid var(--sc-border1)',
+              background: 'var(--sc-bg1)',
+              color: 'var(--sc-text1)',
+              outline: 'none',
+            }}
+          />
+        </div>
+
         <div>
           <div
             style={{
@@ -360,25 +403,43 @@ export function SetupScreen({
             >
               Mật khẩu nhóm (tùy chọn)
             </div>
-            <input
-              type="password"
-              value={groupPassphrase}
-              onChange={(e) => setGroupPassphrase(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') triggerJoin()
-              }}
-              placeholder="Để trống hoặc nhập mật khẩu chung…"
-              style={{
-                width: '100%',
-                padding: '8px 10px',
-                borderRadius: 8,
-                fontSize: 12,
-                border: '0.5px solid var(--sc-border1)',
-                background: 'var(--sc-bg1)',
-                color: 'var(--sc-text1)',
-                outline: 'none',
-              }}
-            />
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input
+                type={showGroupPass ? 'text' : 'password'}
+                value={groupPassphrase}
+                onChange={(e) => setGroupPassphrase(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') triggerJoin()
+                }}
+                placeholder="Để trống hoặc nhập mật khẩu chung…"
+                style={{
+                  flex: 1,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  border: '0.5px solid var(--sc-border1)',
+                  background: 'var(--sc-bg1)',
+                  color: 'var(--sc-text1)',
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowGroupPass((v) => !v)}
+                title={showGroupPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  border: '0.5px solid var(--sc-border1)',
+                  background: 'var(--sc-bg1)',
+                  cursor: 'pointer',
+                  fontSize: 13,
+                  color: 'var(--sc-text2)',
+                }}
+              >
+                {showGroupPass ? '🙈' : '👁'}
+              </button>
+            </div>
             <div style={{ fontSize: 9.5, color: 'var(--sc-text3)', marginTop: 4 }}>
               Mọi thành viên phải nhập cùng mã nhóm (và cùng mật khẩu nếu có) để giải mã.
             </div>
@@ -576,12 +637,13 @@ export function SetupScreen({
 
 interface WaitingScreenProps {
   myAgentId: string | null
+  myDisplayName?: string
   room: string | null
   transportStatus: TransportStatus | null
   onLeave: () => void
 }
 
-export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: WaitingScreenProps) {
+export function WaitingScreen({ myAgentId, myDisplayName, room, transportStatus, onLeave }: WaitingScreenProps) {
   const [copied, setCopied] = useState<'code' | 'link' | null>(null)
   const isLocalhost =
     typeof window !== 'undefined' &&
@@ -598,7 +660,7 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
   const getInviteUrl = () => {
     const url = new URL(window.location.href)
     if (room) url.searchParams.set('room', room)
-    url.searchParams.delete('mode')
+    url.searchParams.set('mode', 'direct')
     return url.toString()
   }
 
@@ -685,13 +747,13 @@ export function WaitingScreen({ myAgentId, room, transportStatus, onLeave }: Wai
           <span style={{ fontSize: 10.5, color: 'var(--sc-text2)' }}>Danh tính của bạn:</span>
           <span
             style={{
-              fontFamily: 'ui-monospace, Consolas, monospace',
+              fontFamily: myDisplayName ? 'inherit' : 'ui-monospace, Consolas, monospace',
               fontWeight: 700,
               color: '#0F6E56',
-              letterSpacing: '0.06em',
+              letterSpacing: myDisplayName ? '0' : '0.06em',
             }}
           >
-            {myAgentId}
+            {myDisplayName ? `${myDisplayName} (${myAgentId})` : myAgentId}
           </span>
         </div>
       )}
