@@ -289,6 +289,14 @@ export class SecureTransport {
       } else if (this.relayConnected) {
         try {
           this.ws.send(buildPingReqPacket())
+          if (this.pongTimer) clearTimeout(this.pongTimer)
+          const activeWs = this.ws
+          this.pongTimer = setTimeout(() => {
+            if (!this.closed && this.ws === activeWs) {
+              this.retryDelayMs = 1500
+              this.connectNextBroker()
+            }
+          }, 5000)
         } catch {
           this.retryDelayMs = 1500
           this.connectNextBroker()
@@ -324,6 +332,11 @@ export class SecureTransport {
 
     this.connectTimer = setTimeout(() => {
       if (!this.relayConnected && this.ws === ws) {
+        ws.onopen = null
+        ws.onmessage = null
+        ws.onerror = null
+        ws.onclose = null
+        this.ws = null
         try {
           ws.close()
         } catch {
@@ -624,15 +637,20 @@ export class SecureTransport {
   private cleanupWs(): void {
     this.clearTimers()
     if (this.ws) {
+      const oldWs = this.ws
+      this.ws = null
+      oldWs.onopen = null
+      oldWs.onmessage = null
+      oldWs.onerror = null
+      oldWs.onclose = null
       try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(buildDisconnectPacket())
+        if (oldWs.readyState === WebSocket.OPEN) {
+          oldWs.send(buildDisconnectPacket())
         }
-        this.ws.close()
+        oldWs.close()
       } catch {
         // Ignore
       }
-      this.ws = null
     }
     this.rxBuf = new Uint8Array(0)
     this.relayConnected = false

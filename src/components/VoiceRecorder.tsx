@@ -165,6 +165,7 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
     setSending(true)
     const reader = new FileReader()
     reader.onload = (ev) => {
+      if (cancelledRef.current) return
       setSending(false)
       if (typeof ev.target?.result === 'string') {
         onSend({
@@ -177,6 +178,7 @@ export function VoiceRecorder({ onSend, onCancel, disabled, onError }: VoiceReco
       }
     }
     reader.onerror = () => {
+      if (cancelledRef.current) return
       setSending(false)
       onError?.('Không thể đọc dữ liệu ghi âm')
     }

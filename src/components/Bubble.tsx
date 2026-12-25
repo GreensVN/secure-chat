@@ -21,21 +21,36 @@ function ReadObserver({
 
   useEffect(() => {
     if (alreadyRead || !ref.current) return
+    let intersecting = false
+    const syncTimer = () => {
+      if (intersecting && !document.hidden) {
+        if (!timerRef.current) {
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null
+            if (!document.hidden) onRead(msgId)
+          }, 1200)
+        }
+      } else if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
     const obs = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) {
-          timerRef.current = setTimeout(() => onRead(msgId), 1200)
-        } else if (timerRef.current) {
-          clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
+        intersecting = entry.isIntersecting
+        syncTimer()
       },
       { threshold: 0.6 },
     )
     obs.observe(ref.current)
+    document.addEventListener('visibilitychange', syncTimer)
     return () => {
       obs.disconnect()
-      if (timerRef.current) clearTimeout(timerRef.current)
+      document.removeEventListener('visibilitychange', syncTimer)
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
     }
   }, [msgId, alreadyRead, onRead])
 
