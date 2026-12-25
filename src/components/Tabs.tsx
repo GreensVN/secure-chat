@@ -52,7 +52,7 @@ export function EncryptView({ liveEnc, chatMode = 'direct' }: { liveEnc: LiveEnc
 
       <div style={{ background: 'var(--sc-bg2)', border: '0.5px solid var(--sc-border2)', borderRadius: 9, padding: 12 }}>
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', marginBottom: 10 }}>
-          Quy trình mã hóa End-to-End v2.10 ({chatMode === 'group' ? 'Chế độ Nhóm' : 'Chế độ 1-1'})
+          Quy trình mã hóa End-to-End v2.11 ({chatMode === 'group' ? 'Chế độ Nhóm' : 'Chế độ 1-1'})
         </div>
         {steps.map(([n, name, desc, bg, fg], i) => (
           <div key={n} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: i < steps.length - 1 ? 8 : 0 }}>
