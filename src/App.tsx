@@ -42,6 +42,7 @@ import type {
   TabId,
   ToastItem,
   ToastType,
+  TransferProgress,
   TransportStatus,
   WrappedGroupShare,
 } from './types'
@@ -54,8 +55,10 @@ import {
   EMOJI_LIST,
   fmtBytes,
   fmtDur,
+  getFileMeta,
   isFilePayload,
   isImagePayload,
+  isRasterImageFile,
   isVoicePayload,
   LIGHT_THEME,
   LOGCOL,
@@ -69,6 +72,10 @@ import {
 } from './utils'
 
 const MAX_SEEN_IDS = 2000
+const MAX_PENDING_FILES = 6
+const MAX_FILE_BYTES = 8 * 1024 * 1024
+const MAX_IMAGE_RAW_BYTES = 20 * 1024 * 1024
+const MAX_IMAGE_FINAL_BYTES = 3.5 * 1024 * 1024
 
 const scrubMessage = (m: ChatMessage): ChatMessage => ({
   ...m,
@@ -178,7 +185,7 @@ export default function App() {
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [composerEmojiQuery, setComposerEmojiQuery] = useState('')
   const [cryptoMsg, setCryptoMsg] = useState<ChatMessage | null>(null)
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string } | null>(null)
+  const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string; caption?: string; meta?: string } | null>(null)
   const [typingPeers, setTypingPeers] = useState<string[]>([])
   const [rotations, setRotations] = useState(0)
   const [autoRotateMins, setAutoRotateMins] = useState(0)
@@ -200,7 +207,10 @@ export default function App() {
   const [showFPModal, setShowFPModal] = useState(false)
   const [showMembersModal, setShowMembersModal] = useState(false)
   const [pingMs, setPingMs] = useState<number | null>(null)
-  const [pendingFile, setPendingFile] = useState<PendingFile | null>(null)
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([])
+  const [hdImageMode, setHdImageMode] = useState<boolean>(() => safeStorageGet('sc-img-hd') === '1')
+  const [isSendingMedia, setIsSendingMedia] = useState(false)
+  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null)
   const [voiceMode, setVoiceMode] = useState(false)
   const [unread, setUnread] = useState(0)
   const [tabUnread, setTabUnread] = useState(0)
@@ -231,6 +241,9 @@ export default function App() {
   const chatRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const hdImageModeRef = useRef(hdImageMode)
+  const sendingMediaRef = useRef(false)
   const emojiPopoverRef = useRef<HTMLDivElement | null>(null)
   const tabRef = useRef<TabId>('chat')
   const notifOnRef = useRef(notifOn)
@@ -497,6 +510,10 @@ export default function App() {
   useEffect(() => {
     notifOnRef.current = notifOn
   }, [notifOn])
+
+  useEffect(() => {
+    hdImageModeRef.current = hdImageMode
+  }, [hdImageMode])
 
   useEffect(() => {
     if (!showEmojiPicker) return
@@ -995,6 +1012,9 @@ export default function App() {
       const tr = new SecureTransport(
         roomCode,
         {
+          onTransferProgress: (prog) => {
+            setTransferProgress(prog)
+          },
           onStatus: (st) => {
             setTransportStatus(st)
             if (st.state === 'connected') {
@@ -1646,7 +1666,10 @@ export default function App() {
     setEditingMsg(null)
     setEditText('')
     setReplyTo(null)
-    setPendingFile(null)
+    setPendingFiles([])
+    setTransferProgress(null)
+    setIsSendingMedia(false)
+    sendingMediaRef.current = false
     setVoiceMode(false)
     setShowSearch(false)
     setSearch('')
@@ -1845,60 +1868,92 @@ export default function App() {
     inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 110)}px`
   }, [input, editText])
 
-  const loadFileToPending = useCallback(
-    (file: File) => {
-      const isImg = file.type.startsWith('image/')
-      if (isImg) {
-        if (file.size > 15 * 1024 * 1024) {
-          addToast('⚠️ Ảnh quá lớn (tối đa 15MB trước khi nén)', 'warning')
-          return
-        }
-        void compressImageFile(file)
-          .then(({ data, size, type, compressed }) => {
-            if (size > 3 * 1024 * 1024) {
-              addToast('⚠️ Ảnh vẫn vượt quá 3MB sau khi nén', 'warning')
-              return
-            }
-            setPendingFile({
-              data,
-              name: file.name || 'image.jpg',
-              type,
-              size,
-              isFile: false,
+  const loadFilesToPending = useCallback(
+    (rawFiles: File[]) => {
+      if (rawFiles.length === 0) return
+      const files = rawFiles.slice(0, MAX_PENDING_FILES)
+      if (rawFiles.length > MAX_PENDING_FILES) {
+        addToast(`⚠️ Chỉ đính kèm tối đa ${MAX_PENDING_FILES} tệp/ảnh mỗi lần`, 'warning')
+      }
+      const hdMode = hdImageModeRef.current
+      for (const file of files) {
+        const isImg = isRasterImageFile(file)
+        if (isImg) {
+          if (file.size > MAX_IMAGE_RAW_BYTES) {
+            addToast(`⚠️ Ảnh "${file.name || 'image'}" quá lớn (tối đa 20MB trước khi nén)`, 'warning')
+            continue
+          }
+          void compressImageFile(file, { hdMode })
+            .then(({ data, size, type, width, height, compressed }) => {
+              if (size > MAX_IMAGE_FINAL_BYTES) {
+                addToast(`⚠️ Ảnh "${file.name || 'image'}" vẫn vượt quá 3.5MB sau khi nén`, 'warning')
+                return
+              }
+              const item: PendingFile = {
+                id: genId(),
+                data,
+                name: file.name || `image-${Date.now().toString().slice(-4)}.${type === 'image/webp' ? 'webp' : 'jpg'}`,
+                type,
+                size,
+                originalSize: file.size,
+                width,
+                height,
+                compressed,
+                isFile: false,
+              }
+              setPendingFiles((prev) => {
+                if (prev.length >= MAX_PENDING_FILES) {
+                  addToast(`⚠️ Hàng chờ tối đa ${MAX_PENDING_FILES} tệp/ảnh`, 'warning')
+                  return prev
+                }
+                return [...prev, item]
+              })
+              if (files.length === 1) {
+                addToast(
+                  compressed
+                    ? `🗜 Đã nén ảnh ${fmtBytes(file.size)} → ${fmtBytes(size)} (${width}×${height})`
+                    : `🖼 ${item.name} (${width}×${height}) đã sẵn sàng`,
+                  'info',
+                )
+              }
             })
-            addToast(
-              compressed
-                ? `🗜 Đã tự động nén ảnh (${fmtBytes(size)}) — nhấn Gửi`
-                : `📎 ${file.name || 'Hình ảnh'} đã sẵn sàng — nhấn Gửi`,
-              'info',
-            )
-          })
-          .catch(() => {
-            addToast('⚠️ Không thể đọc hoặc nén hình ảnh', 'error')
-          })
-        return
-      }
-      if (file.size > 5 * 1024 * 1024) {
-        addToast('⚠️ Tệp quá lớn (tối đa 5MB)', 'warning')
-        return
-      }
-      const reader = new FileReader()
-      reader.onload = (ev) => {
-        if (typeof ev.target?.result === 'string') {
-          setPendingFile({
-            data: ev.target.result,
-            name: file.name,
-            type: file.type,
-            size: file.size,
-            isFile: true,
-          })
-          addToast(`📎 ${file.name} đã sẵn sàng — nhấn Gửi`, 'info')
+            .catch(() => {
+              addToast(`⚠️ Không thể đọc hoặc nén ảnh "${file.name || 'image'}"`, 'error')
+            })
+          continue
         }
+        if (file.size > MAX_FILE_BYTES) {
+          addToast(`⚠️ Tệp "${file.name}" quá lớn (tối đa 8MB)`, 'warning')
+          continue
+        }
+        const reader = new FileReader()
+        reader.onload = (ev) => {
+          if (typeof ev.target?.result === 'string') {
+            const item: PendingFile = {
+              id: genId(),
+              data: ev.target.result,
+              name: file.name || 'file',
+              type: file.type || 'application/octet-stream',
+              size: file.size,
+              isFile: true,
+            }
+            setPendingFiles((prev) => {
+              if (prev.length >= MAX_PENDING_FILES) {
+                addToast(`⚠️ Hàng chờ tối đa ${MAX_PENDING_FILES} tệp/ảnh`, 'warning')
+                return prev
+              }
+              return [...prev, item]
+            })
+            if (files.length === 1) {
+              addToast(`📎 ${item.name} (${fmtBytes(item.size)}) đã sẵn sàng`, 'info')
+            }
+          }
+        }
+        reader.onerror = () => {
+          addToast(`⚠️ Không thể đọc tệp "${file.name}"`, 'error')
+        }
+        reader.readAsDataURL(file)
       }
-      reader.onerror = () => {
-        addToast('⚠️ Không thể đọc tệp đã chọn', 'error')
-      }
-      reader.readAsDataURL(file)
     },
     [addToast],
   )
@@ -1908,18 +1963,21 @@ export default function App() {
       if (phase !== 'ready') return
       const items = e.clipboardData?.items
       if (!items) return
+      const pastedFiles: File[] = []
       for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          e.preventDefault()
-          const file = item.getAsFile()
-          if (file) loadFileToPending(file)
-          break
+        if (item.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) pastedFiles.push(f)
         }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault()
+        loadFilesToPending(pastedFiles)
       }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [phase, loadFileToPending])
+  }, [phase, loadFilesToPending])
 
   const handleReadMsg = useCallback(
     (msgId: string) => {
@@ -1939,11 +1997,11 @@ export default function App() {
 
   const handleFilePick = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0]
-      if (file) loadFileToPending(file)
+      const picked = e.target.files ? Array.from(e.target.files) : []
+      if (picked.length > 0) loadFilesToPending(picked)
       e.target.value = ''
     },
-    [loadFileToPending],
+    [loadFilesToPending],
   )
 
   const sendVoice = useCallback(
@@ -2056,23 +2114,40 @@ export default function App() {
         setEditText('')
         return
       }
-      const rawText = pendingFile
-        ? pendingFile.type.startsWith('image/') && !pendingFile.isFile
-          ? JSON.stringify({ type: 'image', data: pendingFile.data, name: pendingFile.name })
-          : JSON.stringify({
-              type: 'file',
-              data: pendingFile.data,
-              name: pendingFile.name,
-              mime: pendingFile.type,
-              size: pendingFile.size,
+      const captionText = input.trim()
+      const queued = pendingFiles
+      const payloads: string[] =
+        queued.length > 0
+          ? queued.map((pf, idx) => {
+              const cap = idx === 0 && captionText ? captionText : undefined
+              return !pf.isFile && pf.type.startsWith('image/')
+                ? JSON.stringify({
+                    type: 'image',
+                    data: pf.data,
+                    name: pf.name,
+                    size: pf.size,
+                    width: pf.width,
+                    height: pf.height,
+                    ...(cap ? { caption: cap } : {}),
+                  })
+                : JSON.stringify({
+                    type: 'file',
+                    data: pf.data,
+                    name: pf.name,
+                    mime: pf.type,
+                    size: pf.size,
+                    ...(cap ? { caption: cap } : {}),
+                  })
             })
-        : input.trim()
-      if (!rawText) return
+          : captionText
+            ? [captionText]
+            : []
+      if (payloads.length === 0) return
       setInput('')
-      setPendingFile(null)
+      setPendingFiles([])
       const curReply = replyTo
       setReplyTo(null)
-      const msg: ChatMessage = {
+      const newMsgs: ChatMessage[] = payloads.map((rawText, idx) => ({
         id: genId(),
         sender: me,
         senderName: displayNameRef.current.trim() || undefined,
@@ -2084,18 +2159,19 @@ export default function App() {
         delivered: true,
         destroyed: false,
         edited: false,
-        replyTo: curReply
-          ? {
-              id: curReply.id,
-              sender: curReply.sender,
-              senderName: curReply.senderName,
-              text: summarizeMessageText(curReply.plainText, 80),
-            }
-          : null,
+        replyTo:
+          idx === 0 && curReply
+            ? {
+                id: curReply.id,
+                sender: curReply.sender,
+                senderName: curReply.senderName,
+                text: summarizeMessageText(curReply.plainText, 80),
+              }
+            : null,
         destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
         destructSecs: destSecs,
-      }
-      setMsgs((p) => [...p, msg])
+      }))
+      setMsgs((p) => [...p, ...newMsgs])
       setAtBottom(true)
       if (decoyTimerRef.current) clearTimeout(decoyTimerRef.current)
       decoyTimerRef.current = setTimeout(() => {
@@ -2164,119 +2240,151 @@ export default function App() {
       return
     }
 
-    let rawText = ''
-    const fileToSend = pendingFile
-    if (fileToSend) {
-      const isImg = fileToSend.type.startsWith('image/') && !fileToSend.isFile
-      rawText = isImg
-        ? JSON.stringify({ type: 'image', data: fileToSend.data, name: fileToSend.name })
-        : JSON.stringify({
-            type: 'file',
-            data: fileToSend.data,
-            name: fileToSend.name,
-            mime: fileToSend.type,
-            size: fileToSend.size,
+    if (sendingMediaRef.current) return
+    const captionText = input.trim()
+    const filesToSend = pendingFiles
+    const batch: Array<{ rawText: string; isMedia: boolean; label: string }> =
+      filesToSend.length > 0
+        ? filesToSend.map((pf, idx) => {
+            const cap = idx === 0 && captionText ? captionText : undefined
+            const isImg = !pf.isFile && pf.type.startsWith('image/')
+            const payload = isImg
+              ? JSON.stringify({
+                  type: 'image',
+                  data: pf.data,
+                  name: pf.name,
+                  size: pf.size,
+                  width: pf.width,
+                  height: pf.height,
+                  ...(cap ? { caption: cap } : {}),
+                })
+              : JSON.stringify({
+                  type: 'file',
+                  data: pf.data,
+                  name: pf.name,
+                  mime: pf.type,
+                  size: pf.size,
+                  ...(cap ? { caption: cap } : {}),
+                })
+            return { rawText: payload, isMedia: true, label: pf.name }
           })
-    } else {
-      rawText = input.trim()
-    }
-    if (!rawText) return
+        : captionText
+          ? [{ rawText: captionText, isMedia: false, label: 'text' }]
+          : []
+    if (batch.length === 0) return
 
     const curReply = replyTo
     setInput('')
-    setPendingFile(null)
+    setPendingFiles([])
     setReplyTo(null)
     tr?.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current)
 
-    const seq = mySeqRef.current++
-    setSeqDisplay(mySeqRef.current)
-    const msgId = genId()
-    const msgTime = new Date()
-    const aad = buildAAD(curRoom, me, msgId, seq)
+    const hasMedia = batch.some((b) => b.isMedia)
+    if (hasMedia) {
+      sendingMediaRef.current = true
+      setIsSendingMedia(true)
+    }
 
     try {
-      addLog('ENCRYPT_START', `sender=${me} · len=${rawText.length}ch · Epoch#${epoch}`)
-      const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
-      const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
-      const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
+      for (let i = 0; i < batch.length; i++) {
+        const { rawText, isMedia, label } = batch[i]
+        const seq = mySeqRef.current++
+        setSeqDisplay(mySeqRef.current)
+        const msgId = genId()
+        const msgTime = new Date()
+        const aad = buildAAD(curRoom, me, msgId, seq)
 
-      if (!fileToSend) {
-        addLog('ENCRYPT_DONE', `IV=${iv.slice(0, 16)}… · ${bytes}B · Seq#${seq}`, 'success')
-        setLiveEnc({
+        addLog('ENCRYPT_START', `sender=${me} · ${isMedia ? `media=${label}` : `len=${rawText.length}ch`} · Epoch#${epoch}`)
+        const { iv, ct, bytes } = await encryptAES(rawText, sharedKey, aad)
+        const sig = await signECDSA(buildSignatureInput(iv, ct, aad), myKeys.ecdsa.privateKey)
+        const sigOk = await verifyECDSA(buildSignatureInput(iv, ct, aad), sig, myKeys.ecdsa.publicKey)
+
+        if (!isMedia) {
+          addLog('ENCRYPT_DONE', `IV=${iv.slice(0, 16)}… · ${bytes}B · Seq#${seq}`, 'success')
+          setLiveEnc({
+            plainText: rawText,
+            iv,
+            ct: `${ct.slice(0, 88)}…`,
+            sig: `${sig.slice(0, 88)}…`,
+            aad,
+            bytes,
+            sigOk,
+            seq,
+            keyEpoch: epoch,
+          })
+        } else {
+          addLog('MEDIA_SENT', `${label} · ${fmtBytes(bytes)} encrypted · Seq#${seq}`, 'success')
+        }
+
+        const replyPreview =
+          i === 0 && curReply
+            ? {
+                id: curReply.id,
+                sender: curReply.sender,
+                senderName:
+                  curReply.sender === me
+                    ? displayNameRef.current.trim() || undefined
+                    : curReply.senderName ||
+                      (chatModeRef.current === 'group'
+                        ? peersMapRef.current.get(curReply.sender)?.displayName
+                        : peerInfoRef.current?.displayName),
+                text: summarizeMessageText(curReply.plainText, 80),
+              }
+            : null
+
+        const msg: ChatMessage = {
+          id: msgId,
+          sender: me,
+          senderName: displayNameRef.current.trim() || undefined,
           plainText: rawText,
           iv,
-          ct: `${ct.slice(0, 88)}…`,
-          sig: `${sig.slice(0, 88)}…`,
+          ct,
+          sig,
           aad,
-          bytes,
           sigOk,
           seq,
           keyEpoch: epoch,
+          time: msgTime,
+          reactions: {},
+          read: false,
+          delivered: false,
+          destroyed: false,
+          edited: false,
+          replyTo: replyPreview,
+          destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
+          destructSecs: destSecs,
+        }
+        setMsgs((p) => [...p, msg])
+        setAtBottom(true)
+
+        tr?.send({
+          type: 'MSG',
+          id: msgId,
+          sender: me,
+          iv,
+          ct,
+          sig,
+          aad,
+          seq,
+          keyEpoch: epoch,
+          replyTo: replyPreview,
+          destructSecs: destSecs,
+          time: msgTime.toISOString(),
+          room: curRoom,
         })
       }
-
-      const replyPreview = curReply
-        ? {
-            id: curReply.id,
-            sender: curReply.sender,
-            senderName:
-              curReply.sender === me
-                ? displayNameRef.current.trim() || undefined
-                : curReply.senderName ||
-                  (chatModeRef.current === 'group'
-                    ? peersMapRef.current.get(curReply.sender)?.displayName
-                    : peerInfoRef.current?.displayName),
-            text: summarizeMessageText(curReply.plainText, 80),
-          }
-        : null
-
-      const msg: ChatMessage = {
-        id: msgId,
-        sender: me,
-        senderName: displayNameRef.current.trim() || undefined,
-        plainText: rawText,
-        iv,
-        ct,
-        sig,
-        aad,
-        sigOk,
-        seq,
-        keyEpoch: epoch,
-        time: msgTime,
-        reactions: {},
-        read: false,
-        delivered: false,
-        destroyed: false,
-        edited: false,
-        replyTo: replyPreview,
-        destructAt: destSecs > 0 ? Date.now() + destSecs * 1000 : null,
-        destructSecs: destSecs,
-      }
-      setMsgs((p) => [...p, msg])
-      setAtBottom(true)
-
-      tr?.send({
-        type: 'MSG',
-        id: msgId,
-        sender: me,
-        iv,
-        ct,
-        sig,
-        aad,
-        seq,
-        keyEpoch: epoch,
-        replyTo: replyPreview,
-        destructSecs: destSecs,
-        time: msgTime.toISOString(),
-        room: curRoom,
-      })
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
       addLog('ENCRYPT_FAIL', `Lỗi mã hóa tin nhắn: ${errMsg}`, 'error')
       addToast('⚠️ Không thể mã hóa hoặc gửi tin nhắn', 'error')
+    } finally {
+      if (hasMedia) {
+        sendingMediaRef.current = false
+        setIsSendingMedia(false)
+      }
     }
-  }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFile, addToast, decoyMode])
+  }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFiles, addToast, decoyMode])
 
   const handleInputChange = useCallback((val: string) => {
     setInput(val)
@@ -2375,7 +2483,7 @@ export default function App() {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.11',
+        version: 'SecureChat-2.12',
         chatMode: chatModeRef.current,
         session: myKeys.sid,
         room,
@@ -2433,10 +2541,10 @@ export default function App() {
       dragCounterRef.current = 0
       setDragActive(false)
       if (!canSendSession) return
-      const file = e.dataTransfer.files?.[0]
-      if (file) loadFileToPending(file)
+      const dropped = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : []
+      if (dropped.length > 0) loadFilesToPending(dropped)
     },
-    [canSendSession, loadFileToPending],
+    [canSendSession, loadFilesToPending],
   )
 
   const jumpToMessage = useCallback((msgId: string) => {
@@ -2614,7 +2722,8 @@ export default function App() {
   const peerAgentId = peerInfo?.agentId
   const canSendInput =
     canSendSession &&
-    (editingMsg ? Boolean(editText.trim()) : Boolean(pendingFile || input.trim()))
+    !isSendingMedia &&
+    (editingMsg ? Boolean(editText.trim()) : Boolean(pendingFiles.length > 0 || input.trim()))
 
   return (
     <div
@@ -2670,7 +2779,16 @@ export default function App() {
       )}
 
       {lightboxImg && (
-        <ImageLightbox src={lightboxImg.src} name={lightboxImg.name} onClose={() => setLightboxImg(null)} />
+        <ImageLightbox
+          src={lightboxImg.src}
+          name={lightboxImg.name}
+          caption={lightboxImg.caption}
+          meta={lightboxImg.meta}
+          onClose={() => setLightboxImg(null)}
+          onCopyResult={(ok) =>
+            addToast(ok ? '📋 Đã sao chép hình ảnh vào clipboard' : '⚠️ Trình duyệt không hỗ trợ chép ảnh trực tiếp', ok ? 'success' : 'warning')
+          }
+        />
       )}
 
       {cryptoMsg && phase === 'ready' && (
@@ -2719,7 +2837,8 @@ export default function App() {
         />
       )}
 
-      <input ref={fileInputRef} type="file" accept="*/*" onChange={handleFilePick} style={{ display: 'none' }} />
+      <input ref={fileInputRef} type="file" accept="*/*" multiple onChange={handleFilePick} style={{ display: 'none' }} />
+      <input ref={imageInputRef} type="file" accept="image/*" multiple onChange={handleFilePick} style={{ display: 'none' }} />
 
       <div
         onDragEnter={(e) => {
@@ -2780,7 +2899,7 @@ export default function App() {
                 boxShadow: '0 8px 24px var(--sc-shadow)',
               }}
             >
-              📎 Thả tệp hoặc hình ảnh để mã hóa E2E & gửi
+              📎 Thả tối đa 6 tệp hoặc hình ảnh để mã hóa E2E & gửi
             </div>
           </div>
         )}
@@ -3499,7 +3618,7 @@ export default function App() {
                           onShowCrypto={setCryptoMsg}
                           onEdit={startEdit}
                           onPin={togglePin}
-                          onZoomImage={(src, name) => setLightboxImg({ src, name })}
+                          onZoomImage={(src, name, caption, meta) => setLightboxImg({ src, name, caption, meta })}
                           onCopyToast={() => addToast('📋 Đã sao chép tin nhắn', 'info')}
                           onJumpToMessage={jumpToMessage}
                           isGrouped={isGrouped}
@@ -3654,49 +3773,196 @@ export default function App() {
                     </div>
                   )}
 
-                  {pendingFile && (
+                  {transferProgress && (
                     <div
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
                         padding: '6px 10px',
                         background: 'var(--sc-bg1)',
-                        border: '0.5px solid var(--sc-border2)',
-                        borderRadius: 7,
+                        border: '0.5px solid var(--sc-accent)',
+                        borderRadius: 8,
                         marginBottom: 6,
                       }}
                     >
-                      {pendingFile.type.startsWith('image/') && !pendingFile.isFile ? (
-                        <img
-                          src={pendingFile.data}
-                          alt={pendingFile.name}
-                          style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 5 }}
-                        />
-                      ) : (
-                        <span style={{ fontSize: 22 }}>📎</span>
-                      )}
-                      <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: 'var(--sc-accent)',
+                          marginBottom: 4,
+                        }}
+                      >
+                        <span>
+                          {transferProgress.direction === 'send'
+                            ? '⬆ Đang truyền tệp mã hóa qua Relay…'
+                            : '⬇ Đang nhận tệp mã hóa từ đối phương…'}
+                        </span>
+                        <span>
+                          {Math.min(100, Math.round((transferProgress.current / transferProgress.total) * 100))}% (
+                          {transferProgress.current}/{transferProgress.total})
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          height: 4,
+                          borderRadius: 99,
+                          background: 'var(--sc-bg3)',
+                          overflow: 'hidden',
+                        }}
+                      >
                         <div
                           style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            color: 'var(--sc-text1)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            height: '100%',
+                            width: `${Math.min(100, Math.round((transferProgress.current / transferProgress.total) * 100))}%`,
+                            background: 'linear-gradient(90deg, #10B981, #059669)',
+                            transition: 'width 0.12s linear',
                           }}
-                        >
-                          {pendingFile.name}
-                        </div>
-                        <div style={{ fontSize: 10, color: 'var(--sc-text3)' }}>{fmtBytes(pendingFile.size)}</div>
+                        />
                       </div>
-                      <button
-                        onClick={() => setPendingFile(null)}
-                        style={{ fontSize: 12, color: 'var(--sc-text3)', border: 'none', background: 'none', cursor: 'pointer' }}
+                    </div>
+                  )}
+
+                  {pendingFiles.length > 0 && (
+                    <div
+                      style={{
+                        padding: '7px 10px',
+                        background: 'var(--sc-bg1)',
+                        border: '0.5px solid var(--sc-border2)',
+                        borderRadius: 10,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          marginBottom: 6,
+                          fontSize: 10,
+                          color: 'var(--sc-text2)',
+                        }}
                       >
-                        ✕
-                      </button>
+                        <span style={{ fontWeight: 600 }}>
+                          📎 {pendingFiles.length}/{MAX_PENDING_FILES} tệp chờ gửi · nhập chú thích bên dưới nếu muốn
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            onClick={() => {
+                              setHdImageMode((v) => {
+                                const next = !v
+                                safeStorageSet('sc-img-hd', next ? '1' : '0')
+                                addToast(
+                                  next
+                                    ? '✨ Chế độ ảnh HD (tối đa 2560px) sẽ áp dụng cho ảnh chọn tiếp theo'
+                                    : '🗜 Chế độ nén tối ưu (~650KB) sẽ áp dụng cho ảnh chọn tiếp theo',
+                                  'info',
+                                )
+                                return next
+                              })
+                            }}
+                            title="Chuyển giữa nén tối ưu (nhanh) và HD (nét hơn)"
+                            style={{
+                              border: `0.5px solid ${hdImageMode ? 'var(--sc-accent)' : 'var(--sc-border2)'}`,
+                              background: hdImageMode ? 'var(--sc-accent-soft)' : 'var(--sc-bg2)',
+                              color: hdImageMode ? 'var(--sc-accent)' : 'var(--sc-text2)',
+                              borderRadius: 99,
+                              padding: '1px 7px',
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {hdImageMode ? 'HD' : 'Nén nhanh'}
+                          </button>
+                          {pendingFiles.length > 1 && (
+                            <button
+                              onClick={() => setPendingFiles([])}
+                              style={{
+                                border: 'none',
+                                background: 'none',
+                                color: '#EF4444',
+                                fontSize: 10,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: 0,
+                              }}
+                            >
+                              Xóa hết
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 2 }}>
+                        {pendingFiles.map((pf) => {
+                          const isImg = !pf.isFile && pf.type.startsWith('image/')
+                          const fmeta = getFileMeta(pf.name, pf.type)
+                          return (
+                            <div
+                              key={pf.id}
+                              style={{
+                                position: 'relative',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 7,
+                                padding: '5px 8px',
+                                borderRadius: 8,
+                                background: 'var(--sc-bg2)',
+                                border: '0.5px solid var(--sc-border2)',
+                                minWidth: 165,
+                                maxWidth: 230,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isImg ? (
+                                <img
+                                  src={pf.data}
+                                  alt={pf.name}
+                                  style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, flexShrink: 0 }}
+                                />
+                              ) : (
+                                <span style={{ fontSize: 22, flexShrink: 0 }}>{fmeta.icon}</span>
+                              )}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                    color: 'var(--sc-text1)',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {pf.name}
+                                </div>
+                                <div style={{ fontSize: 9.5, color: 'var(--sc-text3)' }}>
+                                  {pf.compressed && pf.originalSize
+                                    ? `${fmtBytes(pf.originalSize)} → ${fmtBytes(pf.size)}`
+                                    : fmtBytes(pf.size)}
+                                  {pf.width && pf.height ? ` · ${pf.width}×${pf.height}` : ''}
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => setPendingFiles((prev) => prev.filter((x) => x.id !== pf.id))}
+                                title="Gỡ tệp này"
+                                style={{
+                                  fontSize: 11,
+                                  color: 'var(--sc-text3)',
+                                  border: 'none',
+                                  background: 'none',
+                                  cursor: 'pointer',
+                                  padding: '2px 3px',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          )
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -3718,9 +3984,19 @@ export default function App() {
                     >
                       <button
                         className="sc-composer-action"
+                        onClick={() => imageInputRef.current?.click()}
+                        disabled={!canSendSession}
+                        title="Gửi hình ảnh (chọn nhiều ảnh, tự động nén hoặc HD)"
+                        aria-label="Gửi hình ảnh"
+                      >
+                        🖼
+                      </button>
+
+                      <button
+                        className="sc-composer-action"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={!canSendSession}
-                        title="Đính kèm tệp hoặc kéo thả (tối đa 5MB)"
+                        title="Đính kèm tệp hoặc kéo thả (tối đa 8MB, tối đa 6 tệp)"
                         aria-label="Đính kèm tệp"
                       >
                         📎
@@ -3827,11 +4103,13 @@ export default function App() {
                         placeholder={
                           editingMsg
                             ? 'Chỉnh sửa tin nhắn… (Markdown hỗ trợ)'
-                            : canSendSession
-                              ? chatMode === 'group'
-                                ? 'Nhập tin nhắn gửi cả nhóm… (kéo thả tệp hoặc dán ảnh)'
-                                : 'Nhập tin nhắn bảo mật… (kéo thả tệp hoặc dán ảnh)'
-                              : 'Chờ đối phương tham gia…'
+                            : pendingFiles.length > 0
+                              ? 'Thêm chú thích cho ảnh/tệp (không bắt buộc)…'
+                              : canSendSession
+                                ? chatMode === 'group'
+                                  ? 'Nhập tin nhắn gửi cả nhóm… (kéo thả tệp hoặc dán ảnh)'
+                                  : 'Nhập tin nhắn bảo mật… (kéo thả tệp hoặc dán ảnh)'
+                                : 'Chờ đối phương tham gia…'
                         }
                         disabled={!canSendSession}
                         maxLength={4000}
@@ -3867,7 +4145,7 @@ export default function App() {
                           boxShadow: canSendInput ? '0 3px 10px rgba(16,185,129,0.32)' : 'none',
                         }}
                       >
-                        {editingMsg ? '✏️ Lưu' : '🔒 Gửi'}
+                        {isSendingMedia ? '⏳ Mã hóa…' : editingMsg ? '✏️ Lưu' : pendingFiles.length > 1 ? `🔒 Gửi (${pendingFiles.length})` : '🔒 Gửi'}
                       </button>
                     </div>
                   )}
@@ -4153,7 +4431,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.11 · Direct & Group E2E
+                SecureChat v2.12 · Direct & Group E2E
               </span>
             </div>
           </>
