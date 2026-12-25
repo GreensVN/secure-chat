@@ -5,6 +5,7 @@ import {
   MAX_IMAGE_FINAL_BYTES,
   MAX_IMAGE_RAW_BYTES,
   MAX_PENDING_FILES,
+  MAX_VIDEO_BYTES,
   scrubMessage,
   toggleReactionMap,
 } from '../appHelpers'
@@ -19,18 +20,24 @@ import type {
   LogType,
   PeerInfo,
   PendingFile,
+  SearchFilter,
   ToastType,
 } from '../types'
 import {
   compressImageFile,
   DECOY_REPLIES,
+  extractVideoMetadata,
   fmtBytes,
   fmtDur,
+  inferMimeFromFilename,
   isFilePayload,
   isImagePayload,
   isRasterImageFile,
+  isVideoFile,
+  isVideoPayload,
   isVoicePayload,
   playError,
+  replaceExtForMime,
   summarizeMessageText,
 } from '../utils'
 
@@ -70,7 +77,7 @@ export interface UseMessageActionsParams {
   room: string | null
   roomRef: MutableRefObject<string | null>
   search: string
-  searchFilter: 'all' | 'image' | 'file' | 'voice' | 'link'
+  searchFilter: SearchFilter
   sendingMediaRef: MutableRefObject<boolean>
   setAtBottom: Dispatch<SetStateAction<boolean>>
   setDragActive: Dispatch<SetStateAction<boolean>>
@@ -149,31 +156,91 @@ export function useMessageActions(params: UseMessageActionsParams) {
     typingTimerRef,
   } = params
 
+  const removePendingFile = useCallback(
+    (id: string) => {
+      pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+      setPendingFiles((prev) => prev.filter((x) => x.id !== id))
+    },
+    [pendingFilesCountRef, setPendingFiles],
+  )
+
+  const clearPendingFiles = useCallback(() => {
+    pendingFilesCountRef.current = 0
+    setPendingFiles([])
+  }, [pendingFilesCountRef, setPendingFiles])
+
   const loadFilesToPending = useCallback(
     (rawFiles: File[]) => {
       if (rawFiles.length === 0) return
-      const files = rawFiles.slice(0, MAX_PENDING_FILES)
-      if (rawFiles.length > MAX_PENDING_FILES) {
-        addToast(`⚠️ Chỉ đính kèm tối đa ${MAX_PENDING_FILES} tệp/ảnh mỗi lần`, 'warning')
+      const availableSlots = Math.max(0, MAX_PENDING_FILES - pendingFilesCountRef.current)
+      if (availableSlots === 0) {
+        addToast(`⚠️ Hàng chờ đã đầy (tối đa ${MAX_PENDING_FILES} ảnh/video/tệp)`, 'warning')
+        return
+      }
+      const files = rawFiles.slice(0, availableSlots)
+      if (rawFiles.length > availableSlots) {
+        addToast(`⚠️ Chỉ thêm được ${availableSlots} tệp (tối đa ${MAX_PENDING_FILES} tệp trong hàng chờ)`, 'warning')
       }
       const hdMode = hdImageModeRef.current
+
+      const enqueueGenericFile = (file: File, resolvedMime: string, showSingleToast: boolean) => {
+        if (file.size > MAX_FILE_BYTES) {
+          pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+          addToast(`⚠️ Tệp "${file.name}" quá lớn (tối đa 12MB)`, 'warning')
+          return
+        }
+        const reader = new FileReader()
+        reader.onload = (ev) => {
+          if (typeof ev.target?.result === 'string') {
+            const item: PendingFile = {
+              id: genId(),
+              kind: 'file',
+              data: ev.target.result,
+              name: file.name || 'file',
+              type: resolvedMime,
+              size: file.size,
+              isFile: true,
+            }
+            setPendingFiles((prev) => (prev.length >= MAX_PENDING_FILES ? prev : [...prev, item]))
+            if (showSingleToast) {
+              addToast(`📎 ${item.name} (${fmtBytes(item.size)}) đã sẵn sàng`, 'info')
+            }
+          } else {
+            pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+          }
+        }
+        reader.onerror = () => {
+          pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+          addToast(`⚠️ Không thể đọc tệp "${file.name}"`, 'error')
+        }
+        reader.readAsDataURL(file)
+      }
+
       for (const file of files) {
+        const resolvedMime = inferMimeFromFilename(file.name || '', file.type)
         const isImg = isRasterImageFile(file)
+        const isVid = isVideoFile(file)
+
         if (isImg) {
           if (file.size > MAX_IMAGE_RAW_BYTES) {
-            addToast(`⚠️ Ảnh "${file.name || 'image'}" quá lớn (tối đa 20MB trước khi nén)`, 'warning')
+            addToast(`⚠️ Ảnh "${file.name || 'image'}" quá lớn (tối đa 25MB trước khi nén)`, 'warning')
             continue
           }
+          pendingFilesCountRef.current += 1
           void compressImageFile(file, { hdMode })
             .then(({ data, size, type, width, height, compressed }) => {
               if (size > MAX_IMAGE_FINAL_BYTES) {
-                addToast(`⚠️ Ảnh "${file.name || 'image'}" vẫn vượt quá 3.5MB sau khi nén`, 'warning')
+                pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+                addToast(`⚠️ Ảnh "${file.name || 'image'}" vẫn vượt quá 5MB sau khi nén`, 'warning')
                 return
               }
+              const rawName = file.name || `image-${Date.now().toString().slice(-4)}.${type === 'image/webp' ? 'webp' : 'jpg'}`
+              const finalName = compressed ? replaceExtForMime(rawName, type) : rawName
               const item: PendingFile = {
                 id: genId(),
+                kind: 'image',
                 data,
-                name: file.name || `image-${Date.now().toString().slice(-4)}.${type === 'image/webp' ? 'webp' : 'jpg'}`,
+                name: finalName,
                 type,
                 size,
                 originalSize: file.size,
@@ -182,11 +249,6 @@ export function useMessageActions(params: UseMessageActionsParams) {
                 compressed,
                 isFile: false,
               }
-              if (pendingFilesCountRef.current >= MAX_PENDING_FILES) {
-                addToast(`⚠️ Hàng chờ tối đa ${MAX_PENDING_FILES} tệp/ảnh`, 'warning')
-                return
-              }
-              pendingFilesCountRef.current += 1
               setPendingFiles((prev) => (prev.length >= MAX_PENDING_FILES ? prev : [...prev, item]))
               if (files.length === 1) {
                 addToast(
@@ -198,40 +260,77 @@ export function useMessageActions(params: UseMessageActionsParams) {
               }
             })
             .catch(() => {
-              addToast(`⚠️ Không thể đọc hoặc nén ảnh "${file.name || 'image'}"`, 'error')
+              // Fallback: send undecodable image (e.g. HEIC on non-Safari) as a regular file if <= 12MB
+              if (file.size <= MAX_FILE_BYTES) {
+                addToast(`📎 Trình duyệt không giải mã được "${file.name}" — sẽ gửi dưới dạng tệp gốc`, 'info')
+                enqueueGenericFile(file, resolvedMime, false)
+              } else {
+                pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+                addToast(`⚠️ Không thể đọc hoặc nén ảnh "${file.name || 'image'}"`, 'error')
+              }
             })
           continue
         }
-        if (file.size > MAX_FILE_BYTES) {
-          addToast(`⚠️ Tệp "${file.name}" quá lớn (tối đa 8MB)`, 'warning')
+
+        if (isVid) {
+          if (file.size > MAX_VIDEO_BYTES) {
+            addToast(`⚠️ Video "${file.name}" quá lớn (tối đa 16MB)`, 'warning')
+            continue
+          }
+          pendingFilesCountRef.current += 1
+          const dataPromise = new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = (ev) => {
+              if (typeof ev.target?.result === 'string') resolve(ev.target.result)
+              else reject(new Error('empty'))
+            }
+            reader.onerror = () => reject(new Error('read_error'))
+            reader.readAsDataURL(file)
+          })
+          void Promise.all([dataPromise, extractVideoMetadata(file)])
+            .then(([rawDataUrl, meta]) => {
+              // Ensure DataURL carries inferred video MIME when browser produced application/octet-stream
+              const normalizedData = rawDataUrl.startsWith('data:application/octet-stream')
+                ? rawDataUrl.replace('data:application/octet-stream', `data:${resolvedMime}`)
+                : rawDataUrl
+              const item: PendingFile = {
+                id: genId(),
+                kind: 'video',
+                data: normalizedData,
+                name: file.name || `video-${Date.now().toString().slice(-4)}.mp4`,
+                type: resolvedMime,
+                size: file.size,
+                duration: meta.duration,
+                width: meta.width,
+                height: meta.height,
+                poster: meta.poster,
+                isFile: true,
+              }
+              setPendingFiles((prev) => (prev.length >= MAX_PENDING_FILES ? prev : [...prev, item]))
+              if (files.length === 1) {
+                const detail = [
+                  meta.duration ? fmtDur(meta.duration) : '',
+                  meta.width && meta.height ? `${meta.width}×${meta.height}` : '',
+                  fmtBytes(file.size),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                addToast(`🎬 Video ${item.name} (${detail}) đã sẵn sàng`, 'info')
+              }
+            })
+            .catch(() => {
+              pendingFilesCountRef.current = Math.max(0, pendingFilesCountRef.current - 1)
+              addToast(`⚠️ Không thể đọc video "${file.name}"`, 'error')
+            })
           continue
         }
-        const reader = new FileReader()
-        reader.onload = (ev) => {
-          if (typeof ev.target?.result === 'string') {
-            const item: PendingFile = {
-              id: genId(),
-              data: ev.target.result,
-              name: file.name || 'file',
-              type: file.type || 'application/octet-stream',
-              size: file.size,
-              isFile: true,
-            }
-            if (pendingFilesCountRef.current >= MAX_PENDING_FILES) {
-              addToast(`⚠️ Hàng chờ tối đa ${MAX_PENDING_FILES} tệp/ảnh`, 'warning')
-              return
-            }
-            pendingFilesCountRef.current += 1
-            setPendingFiles((prev) => (prev.length >= MAX_PENDING_FILES ? prev : [...prev, item]))
-            if (files.length === 1) {
-              addToast(`📎 ${item.name} (${fmtBytes(item.size)}) đã sẵn sàng`, 'info')
-            }
-          }
+
+        if (file.size > MAX_FILE_BYTES) {
+          addToast(`⚠️ Tệp "${file.name}" quá lớn (tối đa 12MB)`, 'warning')
+          continue
         }
-        reader.onerror = () => {
-          addToast(`⚠️ Không thể đọc tệp "${file.name}"`, 'error')
-        }
-        reader.readAsDataURL(file)
+        pendingFilesCountRef.current += 1
+        enqueueGenericFile(file, resolvedMime, files.length === 1)
       }
     },
     [addToast, hdImageModeRef, pendingFilesCountRef, setPendingFiles],
@@ -399,30 +498,46 @@ export function useMessageActions(params: UseMessageActionsParams) {
         queued.length > 0
           ? queued.map((pf, idx) => {
               const cap = idx === 0 && captionText ? captionText : undefined
-              return !pf.isFile && pf.type.startsWith('image/')
-                ? JSON.stringify({
-                    type: 'image',
-                    data: pf.data,
-                    name: pf.name,
-                    size: pf.size,
-                    width: pf.width,
-                    height: pf.height,
-                    ...(cap ? { caption: cap } : {}),
-                  })
-                : JSON.stringify({
-                    type: 'file',
-                    data: pf.data,
-                    name: pf.name,
-                    mime: pf.type,
-                    size: pf.size,
-                    ...(cap ? { caption: cap } : {}),
-                  })
+              if (pf.kind === 'image') {
+                return JSON.stringify({
+                  type: 'image',
+                  data: pf.data,
+                  name: pf.name,
+                  size: pf.size,
+                  width: pf.width,
+                  height: pf.height,
+                  ...(cap ? { caption: cap } : {}),
+                })
+              }
+              if (pf.kind === 'video') {
+                return JSON.stringify({
+                  type: 'video',
+                  data: pf.data,
+                  name: pf.name,
+                  mime: pf.type,
+                  size: pf.size,
+                  duration: pf.duration,
+                  width: pf.width,
+                  height: pf.height,
+                  poster: pf.poster,
+                  ...(cap ? { caption: cap } : {}),
+                })
+              }
+              return JSON.stringify({
+                type: 'file',
+                data: pf.data,
+                name: pf.name,
+                mime: pf.type,
+                size: pf.size,
+                ...(cap ? { caption: cap } : {}),
+              })
             })
           : captionText
             ? [captionText]
             : []
       if (payloads.length === 0) return
       setInput('')
+      pendingFilesCountRef.current = 0
       setPendingFiles([])
       const curReply = replyTo
       setReplyTo(null)
@@ -526,25 +641,38 @@ export function useMessageActions(params: UseMessageActionsParams) {
       filesToSend.length > 0
         ? filesToSend.map((pf, idx) => {
             const cap = idx === 0 && captionText ? captionText : undefined
-            const isImg = !pf.isFile && pf.type.startsWith('image/')
-            const payload = isImg
-              ? JSON.stringify({
-                  type: 'image',
-                  data: pf.data,
-                  name: pf.name,
-                  size: pf.size,
-                  width: pf.width,
-                  height: pf.height,
-                  ...(cap ? { caption: cap } : {}),
-                })
-              : JSON.stringify({
-                  type: 'file',
-                  data: pf.data,
-                  name: pf.name,
-                  mime: pf.type,
-                  size: pf.size,
-                  ...(cap ? { caption: cap } : {}),
-                })
+            const payload =
+              pf.kind === 'image'
+                ? JSON.stringify({
+                    type: 'image',
+                    data: pf.data,
+                    name: pf.name,
+                    size: pf.size,
+                    width: pf.width,
+                    height: pf.height,
+                    ...(cap ? { caption: cap } : {}),
+                  })
+                : pf.kind === 'video'
+                  ? JSON.stringify({
+                      type: 'video',
+                      data: pf.data,
+                      name: pf.name,
+                      mime: pf.type,
+                      size: pf.size,
+                      duration: pf.duration,
+                      width: pf.width,
+                      height: pf.height,
+                      poster: pf.poster,
+                      ...(cap ? { caption: cap } : {}),
+                    })
+                  : JSON.stringify({
+                      type: 'file',
+                      data: pf.data,
+                      name: pf.name,
+                      mime: pf.type,
+                      size: pf.size,
+                      ...(cap ? { caption: cap } : {}),
+                    })
             return { rawText: payload, isMedia: true, label: pf.name }
           })
         : captionText
@@ -554,6 +682,7 @@ export function useMessageActions(params: UseMessageActionsParams) {
 
     const curReply = replyTo
     setInput('')
+    pendingFilesCountRef.current = 0
     setPendingFiles([])
     setReplyTo(null)
     tr?.send({ type: 'TYPING', sender: me, isTyping: false, room: curRoom })
@@ -663,7 +792,7 @@ export function useMessageActions(params: UseMessageActionsParams) {
         setIsSendingMedia(false)
       }
     }
-  }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFiles, addToast, decoyMode, chatModeRef, decoyTimerRef, displayNameRef, keyEpochRef, mySeqRef, peerInfoRef, peersMapRef, roomRef, sendingMediaRef, setAtBottom, setEditText, setEditingMsg, setInput, setIsSendingMedia, setLiveEnc, setMsgs, setPendingFiles, setReplyTo, setSeqDisplay, transportRef, typingTimerRef])
+  }, [sharedKey, myKeys, input, me, replyTo, destSecs, addLog, editingMsg, editText, pendingFiles, addToast, decoyMode, chatModeRef, decoyTimerRef, displayNameRef, keyEpochRef, mySeqRef, peerInfoRef, peersMapRef, pendingFilesCountRef, roomRef, sendingMediaRef, setAtBottom, setEditText, setEditingMsg, setInput, setIsSendingMedia, setLiveEnc, setMsgs, setPendingFiles, setReplyTo, setSeqDisplay, transportRef, typingTimerRef])
 
   const handleInputChange = useCallback((val: string) => {
     setInput(val)
@@ -762,7 +891,7 @@ export function useMessageActions(params: UseMessageActionsParams) {
     if (!myKeys) return
     const data = JSON.stringify(
       {
-        version: 'SecureChat-2.13',
+        version: 'SecureChat-2.14',
         chatMode: chatModeRef.current,
         session: myKeys.sid,
         room,
@@ -800,7 +929,7 @@ export function useMessageActions(params: UseMessageActionsParams) {
 
   const startEdit = useCallback(
     (msg: ChatMessage) => {
-      if (isImagePayload(msg.plainText) || isVoicePayload(msg.plainText) || isFilePayload(msg.plainText)) {
+      if (isImagePayload(msg.plainText) || isVideoPayload(msg.plainText) || isVoicePayload(msg.plainText) || isFilePayload(msg.plainText)) {
         addToast('Không thể chỉnh sửa tin nhắn media', 'warning')
         return
       }
@@ -855,12 +984,21 @@ export function useMessageActions(params: UseMessageActionsParams) {
     if (searchFilter !== 'all') {
       v = v.filter((m) => {
         if (m.system) return false
-        if (searchFilter === 'image') return isImagePayload(m.plainText)
-        if (searchFilter === 'file') return isFilePayload(m.plainText)
-        if (searchFilter === 'voice') return isVoicePayload(m.plainText)
+        if (searchFilter === 'image') return Boolean(isImagePayload(m.plainText))
+        if (searchFilter === 'video') {
+          if (isVideoPayload(m.plainText)) return true
+          const fp = isFilePayload(m.plainText)
+          return Boolean(fp && inferMimeFromFilename(fp.name || '', fp.mime).startsWith('video/'))
+        }
+        if (searchFilter === 'file') {
+          const fp = isFilePayload(m.plainText)
+          return Boolean(fp && !inferMimeFromFilename(fp.name || '', fp.mime).startsWith('video/'))
+        }
+        if (searchFilter === 'voice') return Boolean(isVoicePayload(m.plainText))
         if (searchFilter === 'link') {
           return (
             !isImagePayload(m.plainText) &&
+            !isVideoPayload(m.plainText) &&
             !isFilePayload(m.plainText) &&
             !isVoicePayload(m.plainText) &&
             /https?:\/\/\S+/i.test(m.plainText)
@@ -886,6 +1024,8 @@ export function useMessageActions(params: UseMessageActionsParams) {
 
   return {
     loadFilesToPending,
+    removePendingFile,
+    clearPendingFiles,
     handleReadMsg,
     handleFilePick,
     sendVoice,

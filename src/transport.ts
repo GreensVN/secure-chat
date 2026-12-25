@@ -21,9 +21,9 @@ const CHUNK_SIZE = 32 * 1024 // 32 KB per chunk to stay well within public MQTT 
 const CHUNK_PACE_MS = 22 // Paced sending (~45 chunks/s) to avoid public MQTT broker flood drops
 const WS_BACKPRESSURE_BYTES = 256 * 1024
 const CHUNK_TTL_MS = 180_000
-const MAX_CHUNKS_PER_MSG = 2500
+const MAX_CHUNKS_PER_MSG = 3500
 const MAX_DEDUP_IDS = 1500
-const MAX_PENDING_QUEUE = 2500
+const MAX_PENDING_QUEUE = 6000
 const MAX_CHUNK_BUFFERS = 32
 const CONNECT_TIMEOUT_MS = 6500
 const KEEPALIVE_SEC = 30
@@ -223,7 +223,9 @@ export class SecureTransport {
 
   private seenPids = new Set<string>()
   private chunkBuffers = new Map<string, ChunkBuffer>()
-  private txQueue: QueuedTxItem[] = []
+  private controlTxQueue: QueuedTxItem[] = []
+  private mediaTxQueue: QueuedTxItem[] = []
+  private activeMediaCid: string | null = null
 
   constructor(
     roomCode: string,
@@ -573,8 +575,12 @@ export class SecureTransport {
     this.callbacks.onPacket(env._p)
   }
 
+  private hasPendingTx(): boolean {
+    return this.controlTxQueue.length > 0 || this.mediaTxQueue.length > 0
+  }
+
   private scheduleTxDrain(delayMs = 0): void {
-    if (this.closed || this.txDrainTimer || this.txQueue.length === 0) return
+    if (this.closed || this.txDrainTimer || !this.hasPendingTx()) return
     this.txDrainTimer = setTimeout(() => {
       this.txDrainTimer = null
       this.drainTxQueue()
@@ -582,21 +588,24 @@ export class SecureTransport {
   }
 
   private drainTxQueue(): void {
-    if (this.closed || this.txQueue.length === 0) return
+    if (this.closed || !this.hasPendingTx()) return
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.relayConnected) return
 
-    // Respect WebSocket send buffer backpressure to avoid broker disconnects on large files
+    // Respect WebSocket send buffer backpressure to avoid broker disconnects on large files/videos
     if (this.ws.bufferedAmount > WS_BACKPRESSURE_BYTES) {
       this.scheduleTxDrain(45)
       return
     }
 
-    const item = this.txQueue.shift()
+    // Always prioritize small control packets (PING/PONG/PRESENCE/ACK/text) over media chunks
+    const isControl = this.controlTxQueue.length > 0
+    const item = isControl ? this.controlTxQueue.shift() : this.mediaTxQueue.shift()
     if (!item) return
 
     try {
       this.ws.send(buildPublishPacket(this.topic, item.payloadStr))
       if (item.progress) {
+        this.activeMediaCid = item.progress.current >= item.progress.total ? null : item.progress.id
         if (item.progress.current >= item.progress.total) {
           this.callbacks.onTransferProgress?.(null)
         } else {
@@ -604,35 +613,55 @@ export class SecureTransport {
         }
       }
     } catch {
-      this.txQueue.unshift(item)
+      if (isControl) this.controlTxQueue.unshift(item)
+      else this.mediaTxQueue.unshift(item)
       return
     }
 
-    if (this.txQueue.length > 0) {
-      // Pace multi-chunk items gently; send small control packets immediately
-      const nextIsChunked = Boolean(this.txQueue[0]?.progress)
-      this.scheduleTxDrain(nextIsChunked ? CHUNK_PACE_MS : 4)
+    if (this.hasPendingTx()) {
+      const nextDelay = this.controlTxQueue.length > 0 ? 4 : CHUNK_PACE_MS
+      this.scheduleTxDrain(nextDelay)
     }
   }
 
-  private enqueueTx(item: QueuedTxItem): void {
-    if (this.txQueue.length >= MAX_PENDING_QUEUE) {
-      const oldest = this.txQueue[0]
-      if (oldest?.progress?.id) {
-        const dropCid = oldest.progress.id
-        this.txQueue = this.txQueue.filter((q) => q.progress?.id !== dropCid)
-      } else {
-        this.txQueue.shift()
+  private enqueueTx(item: QueuedTxItem, isMediaChunk = false): void {
+    if (isMediaChunk) {
+      if (this.mediaTxQueue.length >= MAX_PENDING_QUEUE) {
+        const oldestCid = this.mediaTxQueue[0]?.progress?.id
+        if (oldestCid) {
+          this.mediaTxQueue = this.mediaTxQueue.filter((q) => q.progress?.id !== oldestCid)
+        } else {
+          this.mediaTxQueue.shift()
+        }
       }
+      this.mediaTxQueue.push(item)
+    } else {
+      if (this.controlTxQueue.length >= 400) {
+        this.controlTxQueue.shift()
+      }
+      this.controlTxQueue.push(item)
     }
-    this.txQueue.push(item)
+
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.relayConnected) {
-      if (!this.txDrainTimer && !item.progress && this.txQueue.length === 1) {
+      if (!this.txDrainTimer && !isMediaChunk && this.controlTxQueue.length === 1) {
         this.drainTxQueue()
       } else {
         this.scheduleTxDrain(0)
       }
     }
+  }
+
+  cancelActiveMediaTransfer(): boolean {
+    if (this.mediaTxQueue.length === 0 && !this.activeMediaCid) return false
+    const targetCid = this.activeMediaCid || this.mediaTxQueue[0]?.progress?.id
+    if (targetCid) {
+      this.mediaTxQueue = this.mediaTxQueue.filter((q) => q.progress?.id !== targetCid)
+    } else {
+      this.mediaTxQueue = []
+    }
+    this.activeMediaCid = null
+    this.callbacks.onTransferProgress?.(null)
+    return true
   }
 
   send(packet: BroadcastPacket): void {
@@ -670,19 +699,22 @@ export class SecureTransport {
         _n: totalChunks,
         _d: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
       }
-      this.enqueueTx({
-        payloadStr: JSON.stringify(chunkMsg),
-        progress:
-          totalChunks >= 3
-            ? {
-                id: cid,
-                direction: 'send',
-                current: i + 1,
-                total: totalChunks,
-                bytes: raw.length,
-              }
-            : undefined,
-      })
+      this.enqueueTx(
+        {
+          payloadStr: JSON.stringify(chunkMsg),
+          progress:
+            totalChunks >= 3
+              ? {
+                  id: cid,
+                  direction: 'send',
+                  current: i + 1,
+                  total: totalChunks,
+                  bytes: raw.length,
+                }
+              : undefined,
+        },
+        true,
+      )
     }
   }
 
@@ -729,7 +761,12 @@ export class SecureTransport {
     }
     this.rxBuf = new Uint8Array(0)
     this.relayConnected = false
-    if (this.txQueue.some((q) => Boolean(q.progress)) || this.chunkBuffers.size > 0) {
+    if (this.activeMediaCid) {
+      // Discard orphaned tail chunks of an interrupted transfer so a new broker doesn't receive half a file
+      this.mediaTxQueue = this.mediaTxQueue.filter((q) => q.progress?.id !== this.activeMediaCid)
+      this.activeMediaCid = null
+    }
+    if (this.mediaTxQueue.length > 0 || this.chunkBuffers.size > 0) {
       this.callbacks.onTransferProgress?.(null)
     }
   }
@@ -762,7 +799,9 @@ export class SecureTransport {
       this.bc = null
     }
     this.chunkBuffers.clear()
-    this.txQueue = []
+    this.controlTxQueue = []
+    this.mediaTxQueue = []
+    this.activeMediaCid = null
     this.callbacks.onTransferProgress?.(null)
   }
 }
