@@ -6,6 +6,7 @@ import { Avatar } from './SharedUI'
 
 interface FingerprintModalProps {
   myKeys: KeyBundle | null
+  myDisplayName?: string
   peerInfo: PeerInfo | null
   room: string | null
   peerVerified: boolean
@@ -15,6 +16,7 @@ interface FingerprintModalProps {
 
 export function FingerprintModal({
   myKeys,
+  myDisplayName,
   peerInfo,
   room,
   peerVerified,
@@ -51,6 +53,11 @@ export function FingerprintModal({
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     copyTimerRef.current = setTimeout(() => setCopied(false), 1800)
   }
+
+  const myLabel = myDisplayName ? `${myDisplayName} (${myKeys?.agentId || '?'}) · bạn` : `${myKeys?.agentId || '?'} (bạn)`
+  const peerLabel = peerInfo?.displayName
+    ? `${peerInfo.displayName} (${peerInfo.agentId})`
+    : peerInfo?.agentId || 'Đối phương'
 
   return (
     <div
@@ -169,12 +176,12 @@ export function FingerprintModal({
         )}
 
         {[
-          { label: `${myKeys?.agentId || '?'} (bạn)`, fp: myKeys?.fp, isMine: true },
-          { label: `${peerInfo?.agentId || 'Đối phương'}`, fp: peerInfo?.fp, isMine: false },
-        ].map(({ label, fp, isMine }) => (
+          { label: myLabel, displayName: myDisplayName, fp: myKeys?.fp, isMine: true },
+          { label: peerLabel, displayName: peerInfo?.displayName, fp: peerInfo?.fp, isMine: false },
+        ].map(({ label, displayName, fp, isMine }) => (
           <div key={isMine ? 'my' : 'peer'} style={{ marginBottom: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 5 }}>
-              <Avatar agentId={isMine ? myKeys?.agentId : peerInfo?.agentId} size={22} />
+              <Avatar agentId={isMine ? myKeys?.agentId : peerInfo?.agentId} displayName={displayName} size={22} />
               <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--sc-text1)' }}>{label}</span>
               <span style={{ fontSize: 9, color: 'var(--sc-text3)', marginLeft: 'auto' }}>Individual Key FP</span>
             </div>
@@ -239,19 +246,23 @@ export function FingerprintModal({
 
 interface MembersModalProps {
   myKeys: KeyBundle | null
+  myDisplayName?: string
   peers: PeerInfo[]
   room: string | null
   hasPassphrase: boolean
   onCopyInvite: () => void
+  onCopyCode?: () => void
   onClose: () => void
 }
 
 export function MembersModal({
   myKeys,
+  myDisplayName,
   peers,
   room,
   hasPassphrase,
   onCopyInvite,
+  onCopyCode,
   onClose,
 }: MembersModalProps) {
   return (
@@ -336,10 +347,15 @@ export function MembersModal({
                 border: '0.5px solid #85B7EB',
               }}
             >
-              <Avatar agentId={myKeys.agentId} size={30} />
+              <Avatar agentId={myKeys.agentId} displayName={myDisplayName} size={30} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0C447C', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}>{myKeys.agentId}</span>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0C447C', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{myDisplayName || myKeys.agentId}</span>
+                  {myDisplayName && (
+                    <span style={{ fontSize: 9.5, fontFamily: 'ui-monospace, Consolas, monospace', opacity: 0.78 }}>
+                      {myKeys.agentId}
+                    </span>
+                  )}
                   <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 6, background: 'rgba(12,68,124,0.12)' }}>
                     Bạn
                   </span>
@@ -365,10 +381,15 @@ export function MembersModal({
                 border: '0.5px solid var(--sc-border1)',
               }}
             >
-              <Avatar agentId={p.agentId} size={30} />
+              <Avatar agentId={p.agentId} displayName={p.displayName} size={30} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', fontFamily: 'ui-monospace, Consolas, monospace' }}>
-                  {p.agentId}
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sc-text1)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{p.displayName || p.agentId}</span>
+                  {p.displayName && (
+                    <span style={{ fontSize: 9.5, fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--sc-text3)', fontWeight: 500 }}>
+                      {p.agentId}
+                    </span>
+                  )}
                 </div>
                 <div style={{ fontSize: 9.5, fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--sc-text3)', marginTop: 2 }}>
                   FP: {p.fp}
@@ -404,23 +425,42 @@ export function MembersModal({
           )}
         </div>
 
-        <button
-          onClick={onCopyInvite}
-          style={{
-            width: '100%',
-            padding: '10px',
-            borderRadius: 9,
-            border: 'none',
-            background: 'linear-gradient(135deg,#1D9E75,#0A7055)',
-            color: 'white',
-            fontSize: 12,
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 2px 10px rgba(29,158,117,0.32)',
-          }}
-        >
-          🔗 Chép link mời vào nhóm
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            onClick={onCopyInvite}
+            style={{
+              flex: 1,
+              padding: '10px',
+              borderRadius: 9,
+              border: 'none',
+              background: 'linear-gradient(135deg,#1D9E75,#0A7055)',
+              color: 'white',
+              fontSize: 12,
+              fontWeight: 700,
+              cursor: 'pointer',
+              boxShadow: '0 2px 10px rgba(29,158,117,0.32)',
+            }}
+          >
+            🔗 Chép link mời
+          </button>
+          {onCopyCode && (
+            <button
+              onClick={onCopyCode}
+              style={{
+                padding: '10px 13px',
+                borderRadius: 9,
+                border: '0.5px solid var(--sc-border1)',
+                background: 'var(--sc-bg2)',
+                color: 'var(--sc-text1)',
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              📋 Mã nhóm
+            </button>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -486,7 +526,7 @@ export function CryptoModal({
   const fileP = isFilePayload(msg.plainText)
 
   const rows: Array<[string, string | undefined, boolean]> = [
-    ['Người gửi', msg.sender, false],
+    ['Người gửi', msg.senderName ? `${msg.senderName} (${msg.sender})` : msg.sender, false],
     [
       'Thời gian',
       msg.time instanceof Date

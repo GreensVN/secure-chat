@@ -45,6 +45,7 @@ function ReadObserver({
 interface BubbleProps {
   msg: ChatMessage
   me: string | null
+  nameMap?: Record<string, string>
   showRaw: boolean
   onReact: (id: string, emoji: string) => void
   onDelete: (id: string) => void
@@ -64,6 +65,7 @@ interface BubbleProps {
 export function Bubble({
   msg,
   me,
+  nameMap,
   showRaw,
   onReact,
   onDelete,
@@ -109,6 +111,11 @@ export function Bubble({
       document.removeEventListener('keydown', onKey)
     }
   }, [menu, picker])
+
+  const senderDisplayName = nameMap?.[msg.sender] || msg.senderName
+  const replyDisplayName = msg.replyTo
+    ? msg.replyTo.senderName || nameMap?.[msg.replyTo.sender] || msg.replyTo.sender
+    : ''
 
   const reactEntries = Object.entries(msg.reactions || {}).filter(([, users]) => users.length > 0)
   const hasReact = reactEntries.length > 0
@@ -172,7 +179,11 @@ export function Bubble({
         animation: 'scFadeIn 0.16s ease',
       }}
     >
-      {isGrouped ? <div style={{ width: 28, flexShrink: 0 }} /> : <Avatar agentId={msg.sender} size={28} />}
+      {isGrouped ? (
+        <div style={{ width: 28, flexShrink: 0 }} />
+      ) : (
+        <Avatar agentId={msg.sender} displayName={senderDisplayName} size={28} />
+      )}
       <div style={{ maxWidth: 'min(76%, 560px)', position: 'relative' }}>
         {!sent && !isGrouped && (
           <div
@@ -182,11 +193,24 @@ export function Bubble({
               color: 'var(--sc-accent)',
               marginBottom: 4,
               marginLeft: 4,
-              fontFamily: 'ui-monospace, Consolas, monospace',
-              letterSpacing: '0.03em',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
             }}
           >
-            {msg.sender}
+            <span>{senderDisplayName || msg.sender}</span>
+            {senderDisplayName && (
+              <span
+                style={{
+                  fontSize: 9,
+                  fontWeight: 500,
+                  color: 'var(--sc-text3)',
+                  fontFamily: 'ui-monospace, Consolas, monospace',
+                }}
+              >
+                {msg.sender}
+              </span>
+            )}
           </div>
         )}
 
@@ -212,11 +236,10 @@ export function Bubble({
               style={{
                 fontWeight: 700,
                 color: 'var(--sc-accent)',
-                fontFamily: 'ui-monospace, Consolas, monospace',
                 fontSize: 9.5,
               }}
             >
-              ↩ {msg.replyTo.sender}:
+              ↩ {replyDisplayName}:
             </span>{' '}
             {msg.replyTo.text.slice(0, 80)}
             {msg.replyTo.text.length > 80 ? '…' : ''}
@@ -446,11 +469,12 @@ export function Bubble({
           >
             {reactEntries.map(([emoji, users]) => {
               const iReacted = Boolean(me && users.includes(me))
+              const tooltip = users.map((u) => nameMap?.[u] || u).join(', ')
               return (
                 <button
                   key={emoji}
                   onClick={() => onReact(msg.id, emoji)}
-                  title={users.join(', ')}
+                  title={tooltip}
                   style={{
                     fontSize: 11.5,
                     background: iReacted ? 'var(--sc-accent-soft)' : 'var(--sc-bg1)',
