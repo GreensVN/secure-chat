@@ -10,6 +10,14 @@ export interface TransportStatus {
   detail: string
 }
 
+export interface TransferProgress {
+  id: string
+  direction: 'send' | 'receive'
+  current: number
+  total: number
+  bytes: number
+}
+
 export interface KeyBundle {
   ecdh: CryptoKeyPair
   ecdsa: CryptoKeyPair
@@ -53,6 +61,10 @@ export interface ImagePayload {
   type: 'image'
   data: string
   name?: string
+  caption?: string
+  size?: number
+  width?: number
+  height?: number
 }
 
 export interface VoicePayload {
@@ -68,6 +80,7 @@ export interface FilePayload {
   name: string
   mime: string
   size: number
+  caption?: string
 }
 
 export type MediaPayload = ImagePayload | VoicePayload | FilePayload
@@ -124,10 +137,15 @@ export interface ToastItem {
 }
 
 export interface PendingFile {
+  id: string
   data: string
   name: string
   type: string
   size: number
+  originalSize?: number
+  width?: number
+  height?: number
+  compressed?: boolean
   isFile: boolean
 }
 

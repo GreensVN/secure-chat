@@ -178,11 +178,17 @@ export const toRelTime = (t: Date | string | number): string => {
 
 export const isSafeUrl = (url: string): boolean => /^https?:\/\//i.test(url)
 
+export const isRasterImageFile = (file: File): boolean =>
+  file.type.startsWith('image/') && file.type !== 'image/svg+xml'
+
 export const isImagePayload = (t?: string): ImagePayload | null => {
   if (!t || !t.startsWith('{')) return null
   try {
     const p = JSON.parse(t) as Partial<ImagePayload>
-    return p.type === 'image' && typeof p.data === 'string' && p.data.startsWith('data:image/')
+    return p.type === 'image' &&
+      typeof p.data === 'string' &&
+      p.data.startsWith('data:image/') &&
+      !p.data.startsWith('data:image/svg+xml')
       ? (p as ImagePayload)
       : null
   } catch {
@@ -216,11 +222,19 @@ export const isFilePayload = (t?: string): FilePayload | null => {
 
 export const summarizeMessageText = (plainText: string, maxLen = 100): string => {
   const img = isImagePayload(plainText)
-  if (img) return `[🖼 Hình ảnh: ${img.name || 'image'}]`
+  if (img) {
+    const base = `[🖼 Hình ảnh: ${img.name || 'image'}]`
+    const full = img.caption ? `${base} ${img.caption}` : base
+    return full.length > maxLen ? `${full.slice(0, maxLen)}…` : full
+  }
   const voice = isVoicePayload(plainText)
   if (voice) return `[🎙 Tin nhắn thoại ${fmtDur(voice.duration || 0)}]`
   const file = isFilePayload(plainText)
-  if (file) return `[📎 File: ${file.name || 'file'} (${fmtBytes(file.size || 0)})]`
+  if (file) {
+    const base = `[📎 File: ${file.name || 'file'} (${fmtBytes(file.size || 0)})]`
+    const full = file.caption ? `${base} ${file.caption}` : base
+    return full.length > maxLen ? `${full.slice(0, maxLen)}…` : full
+  }
   return plainText.length > maxLen ? `${plainText.slice(0, maxLen)}…` : plainText
 }
 
@@ -232,12 +246,134 @@ export const fmtDur = (s: number): string => {
   return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
 }
 
+export const getFileMeta = (name: string, mime: string): { icon: string; label: string } => {
+  const ext = (name.split('.').pop() || '').toLowerCase()
+  const m = (mime || '').toLowerCase()
+  if (m === 'application/pdf' || ext === 'pdf') return { icon: '📕', label: 'PDF' }
+  if (['doc', 'docx', 'rtf', 'odt'].includes(ext) || m.includes('wordprocessingml') || m === 'application/msword') {
+    return { icon: '📘', label: 'Word' }
+  }
+  if (['xls', 'xlsx', 'ods', 'csv'].includes(ext) || m.includes('spreadsheetml') || m === 'application/vnd.ms-excel') {
+    return { icon: '📗', label: ext === 'csv' ? 'CSV' : 'Excel' }
+  }
+  if (['ppt', 'pptx', 'odp'].includes(ext) || m.includes('presentationml')) {
+    return { icon: '📙', label: 'Slide' }
+  }
+  if (['zip', 'rar', '7z', 'tar', 'gz', 'bz2'].includes(ext) || m.includes('zip') || m.includes('compressed')) {
+    return { icon: '📦', label: ext ? ext.toUpperCase() : 'Archive' }
+  }
+  if (m.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'avi'].includes(ext)) {
+    return { icon: '🎬', label: 'Video' }
+  }
+  if (m.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) {
+    return { icon: '🎵', label: 'Audio' }
+  }
+  if (ext === 'svg' || m === 'image/svg+xml') return { icon: '🎨', label: 'SVG' }
+  if (m.startsWith('image/')) return { icon: '🖼', label: ext ? ext.toUpperCase() : 'Image' }
+  if (['js', 'ts', 'tsx', 'jsx', 'py', 'java', 'c', 'cpp', 'rs', 'go', 'html', 'css', 'sh', 'sql'].includes(ext)) {
+    return { icon: '💻', label: ext.toUpperCase() }
+  }
+  if (['json', 'xml', 'yaml', 'yml', 'toml'].includes(ext) || m.includes('json')) {
+    return { icon: '📋', label: ext ? ext.toUpperCase() : 'JSON' }
+  }
+  if (m.startsWith('text/') || ['txt', 'md', 'log'].includes(ext)) {
+    return { icon: '📄', label: ext ? ext.toUpperCase() : 'Text' }
+  }
+  return { icon: '📎', label: ext ? ext.toUpperCase() : 'Tệp' }
+}
+
+export const dataUrlToBlob = (dataUrl: string): Blob | null => {
+  try {
+    const commaIdx = dataUrl.indexOf(',')
+    if (commaIdx < 0) return null
+    const header = dataUrl.slice(0, commaIdx)
+    const body = dataUrl.slice(commaIdx + 1)
+    const mimeMatch = /^data:([^;,]+)/i.exec(header)
+    const mime = mimeMatch?.[1] || 'application/octet-stream'
+    if (header.includes(';base64')) {
+      const binStr = atob(body)
+      const bytes = new Uint8Array(binStr.length)
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i)
+      }
+      return new Blob([bytes], { type: mime })
+    }
+    return new Blob([decodeURIComponent(body)], { type: mime })
+  } catch {
+    return null
+  }
+}
+
+export const downloadDataUrl = (dataUrl: string, filename: string): boolean => {
+  const blob = dataUrlToBlob(dataUrl)
+  if (!blob) return false
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename || 'securechat-file'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return true
+}
+
+export const copyImageDataUrl = async (dataUrl: string): Promise<boolean> => {
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) return false
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Không thể tải ảnh'))
+      el.src = dataUrl
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth || img.width || 1
+    canvas.height = img.naturalHeight || img.height || 1
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return false
+    ctx.drawImage(img, 0, 0)
+    const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+    if (!pngBlob) return false
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+    return true
+  } catch {
+    return false
+  }
+}
+
+const supportsWebPEncode = (() => {
+  let cached: boolean | null = null
+  return (): boolean => {
+    if (cached !== null) return cached
+    try {
+      const c = document.createElement('canvas')
+      c.width = 1
+      c.height = 1
+      cached = c.toDataURL('image/webp').startsWith('data:image/webp')
+    } catch {
+      cached = false
+    }
+    return cached
+  }
+})()
+
 export const compressImageFile = (
   file: File,
-  maxDim = 1600,
-  targetBytes = 2.5 * 1024 * 1024,
-): Promise<{ data: string; size: number; type: string; compressed: boolean }> =>
-  new Promise((resolve, reject) => {
+  options?: { hdMode?: boolean; maxDim?: number; targetBytes?: number },
+): Promise<{
+  data: string
+  size: number
+  type: string
+  width: number
+  height: number
+  compressed: boolean
+}> => {
+  const hdMode = Boolean(options?.hdMode)
+  const maxDim = options?.maxDim ?? (hdMode ? 2560 : 1600)
+  const targetBytes = options?.targetBytes ?? (hdMode ? 2.4 * 1024 * 1024 : 650 * 1024)
+
+  return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onerror = () => reject(new Error('Không thể đọc tệp hình ảnh'))
     reader.onload = (ev) => {
@@ -246,38 +382,81 @@ export const compressImageFile = (
         reject(new Error('Dữ liệu hình ảnh trống'))
         return
       }
-      if (file.size <= targetBytes || file.type === 'image/gif') {
-        resolve({ data: rawData, size: file.size, type: file.type, compressed: false })
-        return
-      }
       const img = new Image()
-      img.onerror = () => reject(new Error('Không thể giải mã hình ảnh để nén'))
+      img.onerror = () => reject(new Error('Không thể giải mã hình ảnh'))
       img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1))
-        const w = Math.max(1, Math.round(img.width * scale))
-        const h = Math.max(1, Math.round(img.height * scale))
+        const origW = img.naturalWidth || img.width || 1
+        const origH = img.naturalHeight || img.height || 1
+        const needsResize = Math.max(origW, origH) > maxDim
+        if (file.type === 'image/gif' || (!needsResize && file.size <= targetBytes)) {
+          resolve({
+            data: rawData,
+            size: file.size,
+            type: file.type,
+            width: origW,
+            height: origH,
+            compressed: false,
+          })
+          return
+        }
+        const scale = Math.min(1, maxDim / Math.max(origW, origH))
+        const w = Math.max(1, Math.round(origW * scale))
+        const h = Math.max(1, Math.round(origH * scale))
         const canvas = document.createElement('canvas')
         canvas.width = w
         canvas.height = h
         const ctx = canvas.getContext('2d')
         if (!ctx) {
-          resolve({ data: rawData, size: file.size, type: file.type, compressed: false })
+          resolve({
+            data: rawData,
+            size: file.size,
+            type: file.type,
+            width: origW,
+            height: origH,
+            compressed: false,
+          })
           return
         }
+        const useWebP = supportsWebPEncode()
+        const outMime = useWebP ? 'image/webp' : 'image/jpeg'
+        if (!useWebP) {
+          // Fill white background before drawing transparent PNG/WebP to JPEG so transparency does not turn black
+          ctx.fillStyle = '#FFFFFF'
+          ctx.fillRect(0, 0, w, h)
+        }
         ctx.drawImage(img, 0, 0, w, h)
-        let quality = 0.84
-        let out = canvas.toDataURL('image/jpeg', quality)
-        while (out.length * 0.75 > targetBytes && quality > 0.45) {
-          quality -= 0.12
-          out = canvas.toDataURL('image/jpeg', quality)
+        let quality = hdMode ? 0.9 : 0.84
+        let out = canvas.toDataURL(outMime, quality)
+        while ((out.length - out.indexOf(',') - 1) * 0.75 > targetBytes && quality > 0.42) {
+          quality -= 0.1
+          out = canvas.toDataURL(outMime, quality)
         }
         const approxBytes = Math.round((out.length - out.indexOf(',') - 1) * 0.75)
-        resolve({ data: out, size: approxBytes, type: 'image/jpeg', compressed: true })
+        if (approxBytes >= file.size && !needsResize) {
+          resolve({
+            data: rawData,
+            size: file.size,
+            type: file.type,
+            width: origW,
+            height: origH,
+            compressed: false,
+          })
+          return
+        }
+        resolve({
+          data: out,
+          size: approxBytes,
+          type: outMime,
+          width: w,
+          height: h,
+          compressed: true,
+        })
       }
       img.src = rawData
     }
     reader.readAsDataURL(file)
   })
+}
 
 // ── Lazy global clock (only runs while subscribers exist) ──
 const clockSubs = new Set<() => void>()

@@ -1,4 +1,4 @@
-import type { BroadcastPacket, TransportStatus } from './types'
+import type { BroadcastPacket, TransferProgress, TransportStatus } from './types'
 import { genId } from './crypto'
 
 const bytesToHex = (buf: ArrayBuffer): string =>
@@ -18,9 +18,12 @@ export const DEFAULT_BROKERS: BrokerEndpoint[] = [
 ]
 
 const CHUNK_SIZE = 32 * 1024 // 32 KB per chunk to stay well within public MQTT limits
-const CHUNK_TTL_MS = 120_000
+const CHUNK_PACE_MS = 22 // Paced sending (~45 chunks/s) to avoid public MQTT broker flood drops
+const WS_BACKPRESSURE_BYTES = 256 * 1024
+const CHUNK_TTL_MS = 180_000
+const MAX_CHUNKS_PER_MSG = 2500
 const MAX_DEDUP_IDS = 1500
-const MAX_PENDING_QUEUE = 1200
+const MAX_PENDING_QUEUE = 2500
 const MAX_CHUNK_BUFFERS = 32
 const CONNECT_TIMEOUT_MS = 6500
 const KEEPALIVE_SEC = 30
@@ -54,6 +57,11 @@ interface ChunkEnvelope {
   _i: number
   _n: number
   _d: string
+}
+
+interface QueuedTxItem {
+  payloadStr: string
+  progress?: TransferProgress
 }
 
 type RawWireMessage = WireEnvelope | ChunkEnvelope
@@ -176,6 +184,7 @@ export const computeTopicHash = async (roomCode: string): Promise<string> => {
 interface ChunkBuffer {
   chunks: Array<string | null>
   received: number
+  bytes: number
   createdAt: number
 }
 
@@ -183,6 +192,7 @@ export interface SecureTransportCallbacks {
   onPacket: (packet: BroadcastPacket) => void
   onStatus: (status: TransportStatus) => void
   onRelayReady?: () => void
+  onTransferProgress?: (progress: TransferProgress | null) => void
 }
 
 export class SecureTransport {
@@ -206,14 +216,14 @@ export class SecureTransport {
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
   private chunkSweepTimer: ReturnType<typeof setInterval> | null = null
-  private chunkSendTimers = new Set<ReturnType<typeof setTimeout>>()
+  private txDrainTimer: ReturnType<typeof setTimeout> | null = null
   private onlineHandler: (() => void) | null = null
   private offlineHandler: (() => void) | null = null
   private visibilityHandler: (() => void) | null = null
 
   private seenPids = new Set<string>()
   private chunkBuffers = new Map<string, ChunkBuffer>()
-  private pendingQueue: string[] = []
+  private txQueue: QueuedTxItem[] = []
 
   constructor(
     roomCode: string,
@@ -251,10 +261,15 @@ export class SecureTransport {
     // Periodic cleanup of incomplete chunks
     this.chunkSweepTimer = setInterval(() => {
       const now = Date.now()
+      let swept = false
       for (const [cid, buf] of this.chunkBuffers.entries()) {
         if (now - buf.createdAt > CHUNK_TTL_MS) {
           this.chunkBuffers.delete(cid)
+          swept = true
         }
+      }
+      if (swept && this.chunkBuffers.size === 0) {
+        this.callbacks.onTransferProgress?.(null)
       }
     }, 15_000)
 
@@ -479,11 +494,7 @@ export class SecureTransport {
         }
       }, PING_INTERVAL_MS)
 
-      while (this.pendingQueue.length > 0) {
-        const msgStr = this.pendingQueue.shift()
-        if (msgStr) this.publishRawString(msgStr)
-      }
-
+      this.scheduleTxDrain()
       this.callbacks.onRelayReady?.()
       return
     }
@@ -506,29 +517,39 @@ export class SecureTransport {
     if (msg._sid === this.transportId) return
 
     if ('_chunk' in msg && msg._chunk) {
-      if (msg._n <= 0 || msg._n > 1000 || msg._i < 0 || msg._i >= msg._n) return
+      if (msg._n <= 0 || msg._n > MAX_CHUNKS_PER_MSG || msg._i < 0 || msg._i >= msg._n) return
       let buf = this.chunkBuffers.get(msg._cid)
       if (!buf) {
         if (this.chunkBuffers.size >= MAX_CHUNK_BUFFERS) {
           const oldestCid = this.chunkBuffers.keys().next().value
           if (oldestCid) this.chunkBuffers.delete(oldestCid)
         }
-        buf = { chunks: new Array<string | null>(msg._n).fill(null), received: 0, createdAt: Date.now() }
+        buf = { chunks: new Array<string | null>(msg._n).fill(null), received: 0, bytes: 0, createdAt: Date.now() }
         this.chunkBuffers.set(msg._cid, buf)
       }
       if (buf.chunks[msg._i] === null) {
         buf.chunks[msg._i] = msg._d
         buf.received++
+        buf.bytes += msg._d.length
       }
       if (buf.received === msg._n) {
         const fullJson = buf.chunks.join('')
         this.chunkBuffers.delete(msg._cid)
+        this.callbacks.onTransferProgress?.(null)
         try {
           const assembled = JSON.parse(fullJson) as WireEnvelope
           this.deliverEnvelope(assembled)
         } catch {
           // Ignore corrupted reassembly
         }
+      } else if (msg._n >= 3) {
+        this.callbacks.onTransferProgress?.({
+          id: msg._cid,
+          direction: 'receive',
+          current: buf.received,
+          total: msg._n,
+          bytes: buf.bytes,
+        })
       }
       return
     }
@@ -551,18 +572,58 @@ export class SecureTransport {
     this.callbacks.onPacket(env._p)
   }
 
-  private publishRawString(payloadStr: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.relayConnected) {
-      if (this.pendingQueue.length < MAX_PENDING_QUEUE) {
-        this.pendingQueue.push(payloadStr)
-      }
+  private scheduleTxDrain(delayMs = 0): void {
+    if (this.closed || this.txDrainTimer || this.txQueue.length === 0) return
+    this.txDrainTimer = setTimeout(() => {
+      this.txDrainTimer = null
+      this.drainTxQueue()
+    }, delayMs)
+  }
+
+  private drainTxQueue(): void {
+    if (this.closed || this.txQueue.length === 0) return
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.relayConnected) return
+
+    // Respect WebSocket send buffer backpressure to avoid broker disconnects on large files
+    if (this.ws.bufferedAmount > WS_BACKPRESSURE_BYTES) {
+      this.scheduleTxDrain(45)
       return
     }
+
+    const item = this.txQueue.shift()
+    if (!item) return
+
     try {
-      this.ws.send(buildPublishPacket(this.topic, payloadStr))
+      this.ws.send(buildPublishPacket(this.topic, item.payloadStr))
+      if (item.progress) {
+        if (item.progress.current >= item.progress.total) {
+          this.callbacks.onTransferProgress?.(null)
+        } else {
+          this.callbacks.onTransferProgress?.(item.progress)
+        }
+      }
     } catch {
-      if (this.pendingQueue.length < MAX_PENDING_QUEUE) {
-        this.pendingQueue.push(payloadStr)
+      this.txQueue.unshift(item)
+      return
+    }
+
+    if (this.txQueue.length > 0) {
+      // Pace multi-chunk items gently; send small control packets immediately
+      const nextIsChunked = Boolean(this.txQueue[0]?.progress)
+      this.scheduleTxDrain(nextIsChunked ? CHUNK_PACE_MS : 4)
+    }
+  }
+
+  private enqueueTx(item: QueuedTxItem): void {
+    if (this.txQueue.length >= MAX_PENDING_QUEUE) {
+      this.txQueue.shift()
+    }
+    this.txQueue.push(item)
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.relayConnected) {
+      if (!this.txDrainTimer && !item.progress && this.txQueue.length === 1) {
+        this.drainTxQueue()
+      } else {
+        this.scheduleTxDrain(0)
       }
     }
   }
@@ -584,10 +645,10 @@ export class SecureTransport {
       }
     }
 
-    // 2. Internet Relay (with automatic chunking if > 32 KB)
+    // 2. Internet Relay (with automatic paced chunking if > 32 KB)
     const raw = JSON.stringify(env)
     if (raw.length <= CHUNK_SIZE) {
-      this.publishRawString(raw)
+      this.enqueueTx({ payloadStr: raw })
       return
     }
 
@@ -602,16 +663,19 @@ export class SecureTransport {
         _n: totalChunks,
         _d: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
       }
-      const chunkStr = JSON.stringify(chunkMsg)
-      if (i === 0) {
-        this.publishRawString(chunkStr)
-      } else {
-        const timer = setTimeout(() => {
-          this.chunkSendTimers.delete(timer)
-          if (!this.closed) this.publishRawString(chunkStr)
-        }, i * 10)
-        this.chunkSendTimers.add(timer)
-      }
+      this.enqueueTx({
+        payloadStr: JSON.stringify(chunkMsg),
+        progress:
+          totalChunks >= 3
+            ? {
+                id: cid,
+                direction: 'send',
+                current: i + 1,
+                total: totalChunks,
+                bytes: raw.length,
+              }
+            : undefined,
+      })
     }
   }
 
@@ -631,6 +695,10 @@ export class SecureTransport {
     if (this.pongTimer) {
       clearTimeout(this.pongTimer)
       this.pongTimer = null
+    }
+    if (this.txDrainTimer) {
+      clearTimeout(this.txDrainTimer)
+      this.txDrainTimer = null
     }
   }
 
@@ -675,8 +743,6 @@ export class SecureTransport {
       clearInterval(this.chunkSweepTimer)
       this.chunkSweepTimer = null
     }
-    this.chunkSendTimers.forEach((t) => clearTimeout(t))
-    this.chunkSendTimers.clear()
     if (this.bc) {
       try {
         this.bc.close()
@@ -686,6 +752,7 @@ export class SecureTransport {
       this.bc = null
     }
     this.chunkBuffers.clear()
-    this.pendingQueue = []
+    this.txQueue = []
+    this.callbacks.onTransferProgress?.(null)
   }
 }
