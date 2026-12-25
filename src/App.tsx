@@ -41,6 +41,7 @@ import type {
   LogType,
   PeerInfo,
   PendingFile,
+  SearchFilter,
   TabId,
   ToastItem,
   ToastType,
@@ -93,11 +94,19 @@ export default function App() {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
   const [search, setSearch] = useState('')
   const [showSearch, setShowSearch] = useState(false)
-  const [searchFilter, setSearchFilter] = useState<'all' | 'image' | 'file' | 'voice' | 'link'>('all')
+  const [searchFilter, setSearchFilter] = useState<SearchFilter>('all')
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
   const [composerEmojiQuery, setComposerEmojiQuery] = useState('')
   const [cryptoMsg, setCryptoMsg] = useState<ChatMessage | null>(null)
-  const [lightboxImg, setLightboxImg] = useState<{ src: string; name?: string; caption?: string; meta?: string } | null>(null)
+  const [lightboxImg, setLightboxImg] = useState<{
+    src: string
+    name?: string
+    caption?: string
+    meta?: string
+    mediaType?: 'image' | 'video'
+    poster?: string
+    mime?: string
+  } | null>(null)
   const [typingPeers, setTypingPeers] = useState<string[]>([])
   const [rotations, setRotations] = useState(0)
   const [autoRotateMins, setAutoRotateMins] = useState(0)
@@ -1184,6 +1193,8 @@ export default function App() {
 
 
   const {
+    removePendingFile,
+    clearPendingFiles,
     handleReadMsg,
     handleFilePick,
     sendVoice,
@@ -1430,6 +1441,9 @@ export default function App() {
           name={lightboxImg.name}
           caption={lightboxImg.caption}
           meta={lightboxImg.meta}
+          mediaType={lightboxImg.mediaType}
+          poster={lightboxImg.poster}
+          mime={lightboxImg.mime}
           onClose={() => setLightboxImg(null)}
           onCopyResult={(ok) =>
             addToast(ok ? '📋 Đã sao chép hình ảnh vào clipboard' : '⚠️ Trình duyệt không hỗ trợ chép ảnh trực tiếp', ok ? 'success' : 'warning')
@@ -1484,7 +1498,7 @@ export default function App() {
       )}
 
       <input ref={fileInputRef} type="file" accept="*/*" multiple onChange={handleFilePick} style={{ display: 'none' }} />
-      <input ref={imageInputRef} type="file" accept="image/*" multiple onChange={handleFilePick} style={{ display: 'none' }} />
+      <input ref={imageInputRef} type="file" accept="image/*,video/*" multiple onChange={handleFilePick} style={{ display: 'none' }} />
 
       <div
         onDragEnter={(e) => {
@@ -1545,7 +1559,7 @@ export default function App() {
                 boxShadow: '0 8px 24px var(--sc-shadow)',
               }}
             >
-              📎 Thả tối đa 6 tệp hoặc hình ảnh để mã hóa E2E & gửi
+              📎 Thả tối đa 6 ảnh, video hoặc tệp để mã hóa E2E & gửi
             </div>
           </div>
         )}
@@ -1663,6 +1677,7 @@ export default function App() {
                   canSendSession={canSendSession}
                   chatMode={chatMode}
                   clearChat={clearChat}
+                  clearPendingFiles={clearPendingFiles}
                   composerEmojiQuery={composerEmojiQuery}
                   decoyMode={decoyMode}
                   destSecs={destSecs}
@@ -1679,8 +1694,15 @@ export default function App() {
                   insertEmojiAtCursor={insertEmojiAtCursor}
                   isSendingMedia={isSendingMedia}
                   nameMap={nameMap}
+                  onCancelTransfer={() => {
+                    if (transportRef.current?.cancelActiveMediaTransfer()) {
+                      addToast('⏹ Đã hủy truyền tệp đang gửi', 'warning')
+                      addLog('MEDIA_CANCEL', 'Người dùng đã hủy truyền tệp/video đang gửi', 'warning')
+                    }
+                  }}
                   pendingFiles={pendingFiles}
                   pingMs={pingMs}
+                  removePendingFile={removePendingFile}
                   replyTo={replyTo}
                   sendMsg={sendMsg}
                   sendVoice={sendVoice}
@@ -1690,7 +1712,6 @@ export default function App() {
                   setEditText={setEditText}
                   setEditingMsg={setEditingMsg}
                   setHdImageMode={setHdImageMode}
-                  setPendingFiles={setPendingFiles}
                   setReplyTo={setReplyTo}
                   setShowEmojiPicker={setShowEmojiPicker}
                   setShowRaw={setShowRaw}
@@ -1888,7 +1909,7 @@ export default function App() {
                   marginLeft: 'auto',
                 }}
               >
-                SecureChat v2.13 · Direct & Group E2E
+                SecureChat v2.14 · Direct & Group E2E
               </span>
             </div>
           </>
